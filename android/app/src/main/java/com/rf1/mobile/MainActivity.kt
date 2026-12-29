@@ -22,6 +22,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PointerIcon
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
@@ -85,6 +86,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lookSens = 1.0f
     private var touchMouseMask = 0
     private var lastMouseButtons = 0
+    // Captured touchpad (SOURCE_TOUCHPAD) per-pointer absolute -> relative delta tracking
+    private val tpPrevPos = HashMap<Int, Pair<Float, Float>>()
+    private var tpScrollAccum = 0f
     private var gameFolder = ""
     private var activeMod = ""
     private var queuedLevel = ""
@@ -1005,6 +1009,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         surfaceView.requestFocus()
         surfaceView.requestPointerCapture()
         cursorLocked = true
+        tpPrevPos.clear()
+        tpScrollAccum = 0f
         RfNative.setCursorLocked(true)
         if (showGamepad && !padUserOverride) {
             setGamepadVisible(false)
@@ -1016,6 +1022,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             surfaceView.releasePointerCapture()
         }
         cursorLocked = false
+        tpPrevPos.clear()
+        tpScrollAccum = 0f
         RfNative.setCursorLocked(false)
     }
 
@@ -1093,19 +1101,168 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val aw = surfaceView.width.toFloat().coerceAtLeast(1f)
         val ah = surfaceView.height.toFloat().coerceAtLeast(1f)
 
-        when (ev.actionMasked) {
-            MotionEvent.ACTION_MOVE -> {
-                val dx = ev.x
-                val dy = ev.y
-                if (dx != 0f || dy != 0f) {
-                    RfNative.mouseEvent(3, 0, 0f, 0f, dx, dy, true, aw, ah)
+        val isRelativeMouse =
+            (ev.source and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE
+
+        if (isRelativeMouse) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.x
+                    val dy = ev.y
+                    if (dx != 0f || dy != 0f) {
+                        RfNative.mouseEvent(3, 0, 0f, 0f, dx, dy, true, aw, ah)
+                    }
+                    syncMouseButtons(ev, 0f, 0f, aw, ah)
+                    return true
                 }
-                syncMouseButtons(ev, 0f, 0f, aw, ah)
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                    syncMouseButtons(ev, 0f, 0f, aw, ah)
+                    return true
+                }
+                MotionEvent.ACTION_SCROLL -> {
+                    val vscroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                    val hscroll = ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                    if (abs(vscroll) > 0.01f || abs(hscroll) > 0.01f) {
+                        RfNative.wheelEvent(-vscroll * 15f, hscroll * 15f)
+                    }
+                    return true
+                }
+            }
+            return true
+        }
+
+        // Captured touchpad / trackpad (SOURCE_TOUCHPAD): Android reports raw absolute finger
+        // coordinates in ev.x/ev.y instead of relative deltas -> compute per-finger deltas cleanly!
+        // On portrait-native tablets (e.g. Galaxy Tab S7 Book Cover Keyboard), raw touchpad axes
+        // remain in natural portrait orientation (rngX < rngY) while the app runs in landscape
+        // (aw > ah) -> rotate deltas by display.rotation so X/Y match the screen orientation.
+        val rangeX = ev.device?.getMotionRange(MotionEvent.AXIS_X, ev.source)?.range
+            ?.takeIf { it > 10f } ?: aw
+        val rangeY = ev.device?.getMotionRange(MotionEvent.AXIS_Y, ev.source)?.range
+            ?.takeIf { it > 10f } ?: ah
+        val needsRotation = (rangeX < rangeY) != (aw < ah)
+        val dispRot = if (needsRotation) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display?.rotation ?: Surface.ROTATION_90
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.rotation
+            }
+        } else {
+            Surface.ROTATION_0
+        }
+
+        fun rotateDelta(rawDx: Float, rawDy: Float): Pair<Float, Float> = when (dispRot) {
+            Surface.ROTATION_90 -> Pair(rawDy, -rawDx)
+            Surface.ROTATION_270 -> Pair(-rawDy, rawDx)
+            Surface.ROTATION_180 -> Pair(-rawDx, -rawDy)
+            else -> Pair(rawDx, rawDy)
+        }
+
+        val effRangeX = if (dispRot == Surface.ROTATION_90 || dispRot == Surface.ROTATION_270) rangeY else rangeX
+        val effRangeY = if (dispRot == Surface.ROTATION_90 || dispRot == Surface.ROTATION_270) rangeX else rangeY
+        val scaleX = (1250f / effRangeX).coerceIn(0.3f, 4.0f)
+        val scaleY = (1000f / effRangeY).coerceIn(0.3f, 4.0f)
+
+        syncMouseButtons(ev, 0f, 0f, aw, ah)
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                tpPrevPos.clear()
+                tpScrollAccum = 0f
+                for (i in 0 until ev.pointerCount) {
+                    tpPrevPos[ev.getPointerId(i)] = Pair(ev.getX(i), ev.getY(i))
+                }
                 return true
             }
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
-                syncMouseButtons(ev, 0f, 0f, aw, ah)
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val idx = ev.actionIndex
+                tpPrevPos[ev.getPointerId(idx)] = Pair(ev.getX(idx), ev.getY(idx))
+                tpScrollAccum = 0f
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (ev.pointerCount == 1) {
+                    val pid = ev.getPointerId(0)
+                    val cx = ev.getX(0)
+                    val cy = ev.getY(0)
+                    val prev = tpPrevPos[pid]
+                    tpPrevPos[pid] = Pair(cx, cy)
+                    if (prev != null) {
+                        val (rdx, rdy) = rotateDelta(cx - prev.first, cy - prev.second)
+                        val dx = rdx * scaleX
+                        val dy = rdy * scaleY
+                        if (dx != 0f || dy != 0f) {
+                            RfNative.mouseEvent(3, 0, 0f, 0f, dx, dy, true, aw, ah)
+                        }
+                    }
+                    return true
+                }
+                if (ev.pointerCount >= 2) {
+                    // Compute rotated delta for every active pointer so a resting thumb on the
+                    // clicker NEVER freezes aiming while another finger moves!
+                    var bestMag = 0f
+                    var bestDx = 0f
+                    var bestDy = 0f
+                    val allDy = FloatArray(ev.pointerCount)
+                    val allDx = FloatArray(ev.pointerCount)
+                    var validCount = 0
+
+                    for (i in 0 until ev.pointerCount) {
+                        val pid = ev.getPointerId(i)
+                        val cx = ev.getX(i)
+                        val cy = ev.getY(i)
+                        val prev = tpPrevPos[pid]
+                        tpPrevPos[pid] = Pair(cx, cy)
+                        if (prev != null) {
+                            val (rdx, rdy) = rotateDelta(cx - prev.first, cy - prev.second)
+                            allDx[i] = rdx
+                            allDy[i] = rdy
+                            validCount++
+                            val mag = rdx * rdx + rdy * rdy
+                            if (mag > bestMag) {
+                                bestMag = mag
+                                bestDx = rdx
+                                bestDy = rdy
+                            }
+                        }
+                    }
+
+                    // Only trigger 2-finger scroll when no mouse button is held AND both fingers
+                    // are clearly moving together vertically in the same direction.
+                    val isTwoFingerScroll = ev.pointerCount == 2 &&
+                        ev.buttonState == 0 &&
+                        validCount == 2 &&
+                        abs(allDy[0]) > 1.5f && abs(allDy[1]) > 1.5f &&
+                        (allDy[0] * allDy[1] > 0f) &&
+                        abs(allDy[0] + allDy[1]) > abs(allDx[0] + allDx[1])
+
+                    if (isTwoFingerScroll) {
+                        val avgDy = (allDy[0] + allDy[1]) * 0.5f
+                        tpScrollAccum += avgDy
+                        if (abs(tpScrollAccum) > 10f) {
+                            RfNative.wheelEvent(tpScrollAccum * 0.35f, 0f)
+                            tpScrollAccum = 0f
+                        }
+                    } else if (bestMag > 0f) {
+                        tpScrollAccum = 0f
+                        val dx = bestDx * scaleX
+                        val dy = bestDy * scaleY
+                        if (dx != 0f || dy != 0f) {
+                            RfNative.mouseEvent(3, 0, 0f, 0f, dx, dy, true, aw, ah)
+                        }
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                tpPrevPos.remove(ev.getPointerId(ev.actionIndex))
+                tpScrollAccum = 0f
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                tpPrevPos.clear()
+                tpScrollAccum = 0f
                 return true
             }
             MotionEvent.ACTION_SCROLL -> {
