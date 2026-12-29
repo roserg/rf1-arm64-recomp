@@ -800,8 +800,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     // ---- Storage & Game Folder Discovery ----
 
+    private fun isReadableFile(f: File): Boolean {
+        if (!f.isFile || !f.canRead()) return false
+        return try {
+            f.inputStream().use { it.read() >= 0 }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun hasRfExe(dir: File): Boolean =
-        File(dir, "RF.exe").isFile || File(dir, "rf.exe").isFile
+        isReadableFile(File(dir, "RF.exe")) || isReadableFile(File(dir, "rf.exe"))
 
     private fun savedGameDirFile(): File = File(filesDir, "rf_game_dir.txt")
 
