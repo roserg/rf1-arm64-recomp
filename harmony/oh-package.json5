@@ -1,0 +1,6 @@
+{
+  "modelVersion": "6.1.1",
+  "description": "Red Faction (2001) HarmonyOS ARM64 static recompilation port",
+  "dependencies": {},
+  "devDependencies": {}
+}

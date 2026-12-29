@@ -1,0 +1,16 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "Red Faction (2001) ARM64 Static Recompilation Port"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "Red Faction"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "Red Faction"
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+THIRD-PARTY NOTICES AND LEGAL DISCLAIMER
+========================================
+
+1. Disclaimer
+-------------
+This project is an independent, unofficial static recompiler and native
+compatibility layer for the PC version of Red Faction (2001, v1.20).
+It is not affiliated with, endorsed by, or connected to THQ Nordic, PLAION,
+Deep Silver, or Volition.
+
+This repository contains NO copyrighted game assets, NO original artwork/icons,
+NO game executables, and NO machine-translated binary code from RF.exe.
+Users must supply their own legally obtained copy of Red Faction (PC v1.20)
+both to generate the AOT C++ translation units locally at build time and to
+provide the game's VPP data files at runtime.
+
+2. Third-Party Projects & References
+------------------------------------
+- Dash Faction & Alpine Faction (Mozilla Public License 2.0 / MPL-2.0)
+  https://github.com/rafalh/dashfaction
+  https://github.com/GooberRF/AlpineFaction
+  Referenced for Red Faction v1.20 memory layout, internal engine structures,
+  and modern compatibility fixes (high-FPS frametime handling, Hor+ widescreen
+  aspect ratio, Geo-Mod/heap stability fixes, and mod/custom-map conventions).
+
+- Capstone Disassembly Framework (BSD 3-Clause License)
+  https://www.capstone-engine.org/
+  Used by tools/rf_recomp.py at build time to decode x86-32 instructions.

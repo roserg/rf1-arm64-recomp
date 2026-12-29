@@ -1,0 +1,1289 @@
+package com.rf1.mobile
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.Settings
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.PointerIcon
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.round
+
+class MainActivity : Activity(), SurfaceHolder.Callback {
+
+    companion object {
+        private const val REQ_PICK_FOLDER = 1001
+        private const val REQ_STORAGE_PERM = 1002
+        private const val REQ_ALL_FILES = 1003
+    }
+
+    private lateinit var rootLayout: FrameLayout
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var setupOverlay: LinearLayout
+    private lateinit var setupErrorText: TextView
+    private lateinit var topPillsRow: LinearLayout
+    private lateinit var padToggleBtn: Button
+    private lateinit var hudPillBtn: Button
+    private lateinit var hudDrawerScroll: ScrollView
+    private lateinit var hudDrawer: LinearLayout
+    private lateinit var stickView: VirtualStickView
+    private lateinit var rightButtonsCol: LinearLayout
+
+    // HUD dynamic labels/containers
+    private lateinit var hudFpsGpuText: TextView
+    private lateinit var hudStatusText: TextView
+    private lateinit var hudPadText: TextView
+    private lateinit var hudMouseSensText: TextView
+    private lateinit var hudLookSensText: TextView
+    private lateinit var hudNoticeText: TextView
+    private lateinit var hudDirLanText: TextView
+    private lateinit var resRow: LinearLayout
+    private lateinit var modRow: LinearLayout
+    private lateinit var mapRow: LinearLayout
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var hudRunnable: Runnable? = null
+
+    private var started = false
+    private var showControls = false
+    private var showGamepad = false
+    private var padUserOverride = false
+    private var isCrouching = false
+    private var cursorLocked = false
+    private var inGameplay = false
+    private var mouseActive = false
+    private var mouseSens = 1.0f
+    private var lookSens = 1.0f
+    private var touchMouseMask = 0
+    private var lastMouseButtons = 0
+    private var gameFolder = ""
+    private var activeMod = ""
+    private var queuedLevel = ""
+    private var currentRes = "1280x800"
+    private var deviceNativeW = 1920
+    private var deviceNativeH = 1080
+    private var deviceHalfW = 960
+    private var deviceHalfH = 540
+
+    // Physical BT/USB gamepad state
+    private var physPadDetected = false
+    private var physPadButtons = 0
+    private var physLx = 0f
+    private var physLy = 0f
+    private var physRx = 0f
+    private var physRy = 0f
+
+    private fun dp(v: Int): Int =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun roundedBg(color: Int, radiusDp: Int = 8, strokeColor: Int = 0, strokeDp: Int = 0): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(radiusDp).toFloat()
+            if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updateDeviceMetrics()
+        buildUi()
+        applyImmersiveMode()
+        tryAutoBootOrShowSetup()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updateDeviceMetrics()
+        if (::resRow.isInitialized) {
+            rebuildResolutionButtons()
+        }
+    }
+
+    private fun updateDeviceMetrics() {
+        val rawW: Int
+        val rawH: Int
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val b = windowManager.maximumWindowMetrics.bounds
+            rawW = b.width()
+            rawH = b.height()
+        } else {
+            val dm = resources.displayMetrics
+            rawW = dm.widthPixels
+            rawH = dm.heightPixels
+        }
+        val lw = maxOf(rawW, rawH).coerceIn(640, 4096)
+        val lh = minOf(rawW, rawH).coerceIn(480, 4096)
+        deviceNativeW = lw
+        deviceNativeH = lh
+        deviceHalfW = ((lw / 2) and 1.inv()).coerceAtLeast(640)
+        deviceHalfH = ((lh / 2) and 1.inv()).coerceAtLeast(480)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyImmersiveMode()
+        RfNative.setFocus(true)
+        if (!started) {
+            tryAutoBootOrShowSetup()
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        releasePointerCaptureSafe()
+        RfNative.setFocus(false)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        hudRunnable?.let { handler.removeCallbacks(it) }
+        hudRunnable = null
+        releasePointerCaptureSafe()
+        RfNative.stop()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveMode()
+            RfNative.setFocus(true)
+        } else {
+            releasePointerCaptureSafe()
+            RfNative.setFocus(false)
+        }
+    }
+
+    private fun applyImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let { c ->
+                c.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                c.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        }
+    }
+
+    private fun buildUi() {
+        rootLayout = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            isMotionEventSplittingEnabled = true
+        }
+
+        surfaceView = SurfaceView(this).apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            holder.addCallback(this@MainActivity)
+            setOnTouchListener { v, ev -> handleSurfaceTouch(v, ev) }
+            setOnHoverListener { v, ev -> handleSurfaceHover(v, ev) }
+            setOnGenericMotionListener { v, ev -> handleGenericMotion(v, ev) }
+            setOnCapturedPointerListener { _, ev -> handleCapturedPointer(ev) }
+        }
+        rootLayout.addView(
+            surfaceView,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+
+        buildTouchControlsOverlay()
+        buildTopPills()
+        buildHudDrawer()
+        buildSetupOverlay()
+
+        setContentView(rootLayout)
+        surfaceView.requestFocus()
+    }
+
+    private fun buildSetupOverlay() {
+        setupOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            setBackgroundColor(Color.argb(235, 10, 12, 16))
+            visibility = View.GONE
+        }
+
+        setupOverlay.addView(TextView(this).apply {
+            text = "RED FACTION"
+            setTextColor(Color.parseColor("#E52421"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        })
+
+        setupOverlay.addView(TextView(this).apply {
+            text = "Android ARM64 Static Recompilation (GLES 3.0)"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, dp(10))
+        })
+
+        val appExtPath = getExternalFilesDir(null)?.absolutePath ?: "/sdcard/Android/data/$packageName/files"
+        setupOverlay.addView(TextView(this).apply {
+            text = "Place RF.exe, *.vpp packs, and savegame/ in:\n" +
+                "• /sdcard/Documents/Red Faction\n" +
+                "• or $appExtPath"
+            setTextColor(Color.parseColor("#A8B3C2"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(14))
+        })
+
+        setupErrorText = TextView(this).apply {
+            setTextColor(Color.parseColor("#FF6A5C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(12))
+        }
+        setupOverlay.addView(setupErrorText)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            btnRow.addView(makeActionButton("Grant All Files Access", Color.parseColor("#B8231D")) {
+                requestAllFilesAccess()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)
+                ).apply { rightMargin = dp(10) }
+            })
+        }
+
+        btnRow.addView(makeActionButton("Select Game Folder", Color.parseColor("#B8231D")) {
+            launchFolderPicker()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)
+            ).apply { rightMargin = dp(10) }
+        })
+
+        btnRow.addView(makeActionButton("Retry Auto-Detect", Color.parseColor("#2B3340")) {
+            tryAutoBootOrShowSetup(showErrorIfMissing = true)
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(42)
+            )
+        })
+
+        setupOverlay.addView(btnRow)
+        rootLayout.addView(
+            setupOverlay,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        )
+    }
+
+    private fun buildTopPills() {
+        topPillsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+        }
+
+        padToggleBtn = makePillButton("Pad") {
+            padUserOverride = true
+            setGamepadVisible(!showGamepad)
+        }
+        hudPillBtn = makePillButton("HUD | 0 FPS | 1280x800") {
+            releasePointerCaptureSafe()
+            refreshModsAndNet()
+            setHudVisible(true)
+        }
+
+        topPillsRow.addView(padToggleBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)
+        ).apply { rightMargin = dp(8) })
+        topPillsRow.addView(hudPillBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)
+        ))
+
+        rootLayout.addView(
+            topPillsRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(10)
+                rightMargin = dp(12)
+            }
+        )
+    }
+
+    private fun buildHudDrawer() {
+        hudDrawerScroll = ScrollView(this).apply {
+            visibility = View.GONE
+            background = roundedBg(Color.argb(225, 16, 20, 28), 10, Color.argb(90, 255, 106, 61), 1)
+        }
+
+        hudDrawer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+
+        hudDrawer.addView(TextView(this).apply {
+            text = "Red Faction — Android ARM64 Static Recomp"
+            setTextColor(Color.parseColor("#FF6A3D"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+
+        hudFpsGpuText = TextView(this).apply {
+            setTextColor(Color.parseColor("#E6EDF3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setPadding(0, dp(3), 0, 0)
+        }
+        hudDrawer.addView(hudFpsGpuText)
+
+        hudStatusText = TextView(this).apply {
+            setTextColor(Color.parseColor("#B8C4D0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        }
+        hudDrawer.addView(hudStatusText)
+
+        hudPadText = TextView(this).apply {
+            setTextColor(Color.parseColor("#A0B0C0"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+        }
+        hudDrawer.addView(hudPadText)
+
+        hudDrawer.addView(TextView(this).apply {
+            text = "KBM: Click to capture mouse (Alt / F1 releases) • Wheel switches weapon • ` opens console"
+            setTextColor(Color.parseColor("#8B98A8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setPadding(0, dp(2), 0, dp(6))
+        })
+
+        // Resolutions row
+        resRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val resScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(resRow)
+        }
+        hudDrawer.addView(resScroll, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+        rebuildResolutionButtons()
+
+        // Sensitivity row
+        val sensRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sensRow.addView(makeSmallLabel("Mouse: "))
+        sensRow.addView(makeSmallBtn("-") {
+            mouseSens = (round((mouseSens - 0.2f) * 10f) / 10f).coerceAtLeast(0.2f)
+            RfNative.setSens(mouseSens, lookSens)
+            updateSensLabels()
+        })
+        hudMouseSensText = makeSmallLabel(" 1.0x ", Color.parseColor("#FFB86C"))
+        sensRow.addView(hudMouseSensText)
+        sensRow.addView(makeSmallBtn("+") {
+            mouseSens = (round((mouseSens + 0.2f) * 10f) / 10f).coerceAtMost(3.0f)
+            RfNative.setSens(mouseSens, lookSens)
+            updateSensLabels()
+        })
+        sensRow.addView(makeSmallLabel("   Stick/Touch: "))
+        sensRow.addView(makeSmallBtn("-") {
+            lookSens = (round((lookSens - 0.2f) * 10f) / 10f).coerceAtLeast(0.2f)
+            RfNative.setSens(mouseSens, lookSens)
+            updateSensLabels()
+        })
+        hudLookSensText = makeSmallLabel(" 1.0x ", Color.parseColor("#FFB86C"))
+        sensRow.addView(hudLookSensText)
+        sensRow.addView(makeSmallBtn("+") {
+            lookSens = (round((lookSens + 0.2f) * 10f) / 10f).coerceAtMost(3.0f)
+            RfNative.setSens(mouseSens, lookSens)
+            updateSensLabels()
+        })
+        hudDrawer.addView(sensRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(4) })
+
+        hudNoticeText = TextView(this).apply {
+            setTextColor(Color.parseColor("#FFB86C"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            visibility = View.GONE
+        }
+        hudDrawer.addView(hudNoticeText)
+
+        hudDirLanText = TextView(this).apply {
+            setTextColor(Color.parseColor("#8B98A8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        hudDrawer.addView(hudDirLanText)
+
+        // Mod selector row
+        modRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        hudDrawer.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(modRow)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(4) })
+
+        // Custom maps row
+        mapRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        hudDrawer.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(mapRow)
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        // Bottom actions row
+        val bottomRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottomRow.addView(makeHudActionBtn("QuickSave", Color.parseColor("#2B3340")) {
+            pulseKey(KeyEvent.KEYCODE_F6)
+            setHudVisible(false)
+        })
+        bottomRow.addView(makeHudActionBtn("QuickLoad", Color.parseColor("#2B3340")) {
+            pulseKey(KeyEvent.KEYCODE_F9)
+            setHudVisible(false)
+        })
+        bottomRow.addView(makeHudActionBtn("Select Folder", Color.parseColor("#B83227")) {
+            launchFolderPicker()
+        })
+        bottomRow.addView(makeHudActionBtn("Hide HUD", Color.parseColor("#2B3340")) {
+            setHudVisible(false)
+        })
+        hudDrawer.addView(bottomRow)
+
+        hudDrawerScroll.addView(hudDrawer)
+        rootLayout.addView(
+            hudDrawerScroll,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(12)
+                rightMargin = dp(12)
+            }
+        )
+    }
+
+    private fun buildTouchControlsOverlay() {
+        // Add stickView and rightButtonsCol as DIRECT children of rootLayout (NOT inside a
+        // full-screen FrameLayout!) so Android ViewGroup motion-event splitting routes a second
+        // finger on the viewport directly to surfaceView for simultaneous movement + camera look!
+        stickView = VirtualStickView(this) { nx, ny ->
+            RfNative.virtualPadState(0, nx, ny, 0f, 0f)
+        }.apply {
+            visibility = View.GONE
+        }
+        rootLayout.addView(
+            stickView,
+            FrameLayout.LayoutParams(dp(156), dp(156), Gravity.BOTTOM or Gravity.START).apply {
+                leftMargin = dp(24)
+                bottomMargin = dp(24)
+            }
+        )
+
+        // Bottom-right FPS action button grid (matching HarmonyOS layout)
+        rightButtonsCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+            visibility = View.GONE
+            isMotionEventSplittingEnabled = true
+        }
+        val rightCol = rightButtonsCol
+
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row1.addView(makeTouchTapBtn("WEAP", 56, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+            if (down) RfNative.wheelEvent(20f, 0f)
+        })
+        row1.addView(makeTouchTapBtn("RLD", 52, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_R, down)
+        })
+        row1.addView(makeTouchTapBtn("LOG", 48, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_M, down)
+        })
+        row1.addView(makeTouchTapBtn("ESC", 44, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#FFB86C")) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_ESCAPE, down)
+        })
+        rightCol.addView(row1, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row2.addView(makeTouchTapBtn("FIRE", 78, 52, Color.argb(160, 184, 50, 39), Color.WHITE, bold = true) { down ->
+            touchMouseMask = if (down) (touchMouseMask or 1) else (touchMouseMask and 1.inv())
+            RfNative.mouseDelta(0, 0, touchMouseMask)
+        })
+        row2.addView(makeTouchTapBtn("ALT", 62, 52, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
+            touchMouseMask = if (down) (touchMouseMask or 2) else (touchMouseMask and 2.inv())
+            RfNative.mouseDelta(0, 0, touchMouseMask)
+        })
+        row2.addView(makeTouchTapBtn("HOLST", 60, 52, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_H, down)
+        })
+        rightCol.addView(row2, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+
+        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row3.addView(makeTouchTapBtn("JUMP", 66, 44, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_SPACE, down)
+        })
+        lateinit var crchBtn: Button
+        crchBtn = makeTouchTapBtn("CRCH", 66, 44, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
+            if (down) {
+                isCrouching = !isCrouching
+                RfNative.keyEvent(KeyEvent.KEYCODE_C, isCrouching)
+                crchBtn.background = roundedBg(
+                    if (isCrouching) Color.argb(180, 184, 50, 39) else Color.argb(120, 16, 20, 28), 8
+                )
+            }
+        }
+        row3.addView(crchBtn)
+        row3.addView(makeTouchTapBtn("USE", 66, 44, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_E, down)
+        })
+        rightCol.addView(row3)
+
+        rootLayout.addView(
+            rightCol,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.END
+            ).apply {
+                rightMargin = dp(20)
+                bottomMargin = dp(22)
+            }
+        )
+    }
+
+    private fun makeActionButton(label: String, bgColor: Int, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            background = roundedBg(bgColor, 8)
+            setPadding(dp(16), 0, dp(16), 0)
+            setOnClickListener { onClick() }
+        }
+
+    private fun makePillButton(label: String, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.parseColor("#E6EDF3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            background = roundedBg(Color.argb(140, 16, 20, 28), 6)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeSmallLabel(txt: String, color: Int = Color.parseColor("#E6EDF3")): TextView =
+        TextView(this).apply {
+            text = txt
+            setTextColor(color)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        }
+
+    private fun makeSmallBtn(label: String, bgColor: Int = Color.parseColor("#2B3340"), onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            background = roundedBg(bgColor, 5)
+            setPadding(dp(8), 0, dp(8), 0)
+            minWidth = dp(28)
+            minimumWidth = dp(28)
+            minHeight = dp(26)
+            minimumHeight = dp(26)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)
+            ).apply { rightMargin = dp(5) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeHudActionBtn(label: String, bgColor: Int, onClick: () -> Unit): Button =
+        Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            background = roundedBg(bgColor, 6)
+            setPadding(dp(10), 0, dp(10), 0)
+            minWidth = 0
+            minimumWidth = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)
+            ).apply { rightMargin = dp(6) }
+            setOnClickListener { onClick() }
+        }
+
+    private fun makeTouchTapBtn(
+        label: String, wDp: Int, hDp: Int, bgColor: Int, textColor: Int,
+        bold: Boolean = false, onState: (Boolean) -> Unit
+    ): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setTextColor(textColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, if (bold) 13f else 11f)
+        if (bold) typeface = Typeface.DEFAULT_BOLD
+        background = roundedBg(bgColor, 8)
+        setPadding(0, 0, 0, 0)
+        minWidth = 0
+        minimumWidth = 0
+        layoutParams = LinearLayout.LayoutParams(dp(wDp), dp(hDp)).apply {
+            leftMargin = dp(6)
+        }
+        setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { onState(true); true }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { onState(false); true }
+                else -> true
+            }
+        }
+    }
+
+    private fun rebuildResolutionButtons() {
+        resRow.removeAllViews()
+        val presets = listOf(
+            Triple("800x600", 800, 600),
+            Triple("1280x960", 1280, 960),
+            Triple("1600x1200", 1600, 1200),
+            Triple("Native (${deviceNativeW}x${deviceNativeH})", deviceNativeW, deviceNativeH),
+            Triple("Native/2 (${deviceHalfW}x${deviceHalfH})", deviceHalfW, deviceHalfH)
+        )
+        for ((btnLabel, w, h) in presets) {
+            val resKey = "${w}x${h}"
+            val active = (currentRes == resKey)
+            resRow.addView(makeSmallBtn(btnLabel, if (active) Color.parseColor("#B83227") else Color.parseColor("#2B3340")) {
+                RfNative.setResolution(w, h)
+                currentRes = resKey
+                showNotice("Render FBO set to $resKey (relaunch for full RF UI rescale)")
+                rebuildResolutionButtons()
+            })
+        }
+    }
+
+    private fun refreshModsAndNet() {
+        val ip = RfNative.getLanIp()
+        hudDirLanText.text = "Game dir: $gameFolder  |  LAN IP: ${ip.ifEmpty { "offline" }}"
+        activeMod = RfNative.getMod()
+
+        modRow.removeAllViews()
+        modRow.addView(makeSmallLabel("Mod: "))
+        modRow.addView(makeSmallBtn("Base", if (activeMod.isEmpty()) Color.parseColor("#B83227") else Color.parseColor("#2B3340")) {
+            RfNative.setMod("")
+            activeMod = ""
+            showNotice("Mod set to Base — reopen app to apply")
+            refreshModsAndNet()
+        })
+        val mods = RfNative.listMods().trim().split('\n').filter { it.isNotEmpty() }
+        if (mods.isEmpty()) {
+            modRow.addView(makeSmallLabel("(put mods in mods/<name>/)", Color.parseColor("#6E7B8B")))
+        } else {
+            for (m in mods.take(6)) {
+                modRow.addView(makeSmallBtn(m, if (activeMod == m) Color.parseColor("#B83227") else Color.parseColor("#2B3340")) {
+                    RfNative.setMod(m)
+                    activeMod = m
+                    showNotice("Mod '$m' selected — reopen app to apply")
+                    refreshModsAndNet()
+                })
+            }
+        }
+
+        mapRow.removeAllViews()
+        mapRow.addView(makeSmallLabel("Maps: "))
+        val maps = RfNative.listCustomLevels().trim().split('\n').filter { it.isNotEmpty() }
+        if (maps.isEmpty()) {
+            mapRow.addView(makeSmallLabel("(put .rfl/.vpp in user_maps/single or multi)", Color.parseColor("#6E7B8B")))
+        } else {
+            for (lvl in maps.take(6)) {
+                val shortName = lvl.replace(Regex("\\.rfl$", RegexOption.IGNORE_CASE), "")
+                mapRow.addView(makeSmallBtn(shortName, if (queuedLevel == lvl) Color.parseColor("#B83227") else Color.parseColor("#2B3340")) {
+                    RfNative.setLaunchLevel(lvl)
+                    queuedLevel = lvl
+                    showNotice("Queued '$lvl' — reopen app to launch directly")
+                    refreshModsAndNet()
+                })
+            }
+        }
+    }
+
+    private fun updateSensLabels() {
+        hudMouseSensText.text = " %.1fx ".format(mouseSens)
+        hudLookSensText.text = " %.1fx ".format(lookSens)
+    }
+
+    private fun showNotice(msg: String) {
+        hudNoticeText.text = msg
+        hudNoticeText.visibility = View.VISIBLE
+    }
+
+    private fun setHudVisible(visible: Boolean) {
+        showControls = visible
+        hudDrawerScroll.visibility = if (visible) View.VISIBLE else View.GONE
+        topPillsRow.visibility = if (!visible && started) View.VISIBLE else View.GONE
+        updateSystemPointerIcon()
+    }
+
+    private fun setGamepadVisible(visible: Boolean) {
+        showGamepad = visible
+        val vis = if (visible && started) View.VISIBLE else View.GONE
+        stickView.visibility = vis
+        rightButtonsCol.visibility = vis
+        padToggleBtn.text = if (visible) "Pad: ON" else "Pad"
+        padToggleBtn.background = roundedBg(
+            if (visible) Color.argb(180, 184, 50, 39) else Color.argb(140, 16, 20, 28), 6
+        )
+        if (!visible) {
+            stickView.reset()
+            touchMouseMask = 0
+            RfNative.virtualPadState(0, 0f, 0f, 0f, 0f)
+        }
+    }
+
+    private fun pulseKey(keyCode: Int) {
+        RfNative.keyEvent(keyCode, true)
+        handler.postDelayed({ RfNative.keyEvent(keyCode, false) }, 100L)
+    }
+
+    // ---- Storage & Game Folder Discovery ----
+
+    private fun hasRfExe(dir: File): Boolean =
+        File(dir, "RF.exe").isFile || File(dir, "rf.exe").isFile
+
+    private fun savedGameDirFile(): File = File(filesDir, "rf_game_dir.txt")
+
+    private fun findAutoGameDir(): String {
+        val candidates = mutableListOf<File>()
+        val cfg = savedGameDirFile()
+        if (cfg.isFile) {
+            val saved = cfg.readText().trim()
+            if (saved.isNotEmpty()) candidates.add(File(saved))
+        }
+        val ext = Environment.getExternalStorageDirectory()
+        candidates.add(File(ext, "Documents/Red Faction"))
+        candidates.add(File(ext, "Red Faction"))
+        getExternalFilesDir(null)?.let { candidates.add(it) }
+
+        for (dir in candidates) {
+            if (dir.isDirectory && hasRfExe(dir)) {
+                return dir.absolutePath
+            }
+        }
+        return ""
+    }
+
+    private fun tryAutoBootOrShowSetup(showErrorIfMissing: Boolean = false) {
+        if (started) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(
+                    arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                    REQ_STORAGE_PERM
+                )
+            }
+        }
+        val found = findAutoGameDir()
+        if (found.isNotEmpty()) {
+            bootRuntime(found)
+        } else {
+            setupOverlay.visibility = View.VISIBLE
+            if (showErrorIfMissing) {
+                val permHint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    " (Grant All Files Access first to read /sdcard/Documents/Red Faction)"
+                } else ""
+                setupErrorText.text = "RF.exe not found yet.$permHint"
+                setupErrorText.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun requestAllFilesAccess() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                startActivityForResult(intent, REQ_ALL_FILES)
+            } catch (_: Exception) {
+                startActivityForResult(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION), REQ_ALL_FILES)
+            }
+        }
+    }
+
+    private fun launchFolderPicker() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+        startActivityForResult(intent, REQ_PICK_FOLDER)
+    }
+
+    private fun resolveTreeUriToPath(treeUri: Uri): String? {
+        val docId = DocumentsContract.getTreeDocumentId(treeUri) ?: return null
+        val parts = docId.split(":")
+        if (parts.isEmpty()) return null
+        val type = parts[0]
+        val rel = if (parts.size > 1) parts[1] else ""
+        return if (type.equals("primary", ignoreCase = true)) {
+            val base = Environment.getExternalStorageDirectory().absolutePath
+            if (rel.isEmpty()) base else "$base/$rel"
+        } else {
+            "/storage/$type/$rel"
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_ALL_FILES) {
+            tryAutoBootOrShowSetup(showErrorIfMissing = true)
+        } else if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val path = resolveTreeUriToPath(uri)
+            if (path != null && hasRfExe(File(path))) {
+                savedGameDirFile().writeText(path)
+                if (started) {
+                    gameFolder = path
+                    showNotice("Folder saved! Relaunch app to load the new folder.")
+                } else {
+                    bootRuntime(path)
+                }
+            } else {
+                val msg = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                    "Cannot read RF.exe in ${path ?: uri}. Please tap 'Grant All Files Access' first."
+                } else {
+                    "RF.exe not found in ${path ?: uri}."
+                }
+                if (started) showNotice(msg) else {
+                    setupErrorText.text = msg
+                    setupErrorText.visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE_PERM) {
+            tryAutoBootOrShowSetup()
+        }
+    }
+
+    private fun bootRuntime(dir: String) {
+        gameFolder = dir
+        setupOverlay.visibility = View.GONE
+        updateDeviceMetrics()
+        val rc = RfNative.start(filesDir.absolutePath, dir, deviceHalfW, deviceHalfH)
+        started = rc > 0
+        RfNative.setSens(mouseSens, lookSens)
+        topPillsRow.visibility = View.VISIBLE
+        currentRes = RfNative.getResolution()
+        rebuildResolutionButtons()
+        refreshModsAndNet()
+        startHudPolling()
+        surfaceView.requestFocus()
+    }
+
+    private fun startHudPolling() {
+        if (hudRunnable != null) return
+        val r = object : Runnable {
+            override fun run() {
+                if (started) {
+                    pollRuntimeState()
+                }
+                handler.postDelayed(this, 100L)
+            }
+        }
+        hudRunnable = r
+        handler.post(r)
+    }
+
+    private fun pollRuntimeState() {
+        if (RfNative.isExited()) {
+            finishAffinity()
+            return
+        }
+        val fps = RfNative.fps()
+        val res = RfNative.getResolution()
+        if (res != currentRes) {
+            currentRes = res
+            rebuildResolutionButtons()
+        }
+        hudPillBtn.text = "HUD | %.0f FPS | %s".format(fps, currentRes)
+        if (showControls) {
+            hudFpsGpuText.text = "Game FPS: %.1f  |  %s  |  %s".format(fps, currentRes, RfNative.gpuInfo())
+            hudStatusText.text = RfNative.statusText()
+            hudPadText.text = if (physPadDetected) "Controller: Connected (BT/USB Gamepad)" else "Controller: Ready (BT/USB Gamepad)"
+            hudPadText.setTextColor(if (physPadDetected) Color.parseColor("#66FF88") else Color.parseColor("#A0B0C0"))
+        }
+
+        val mstate = RfNative.pollMouseState()
+        val wantLock = (mstate and 1) != 0
+        val inGame = (mstate and 2) != 0
+        val mAct = (mstate and 4) != 0
+        inGameplay = inGame
+        mouseActive = mAct
+
+        if (wantLock && !showControls && !surfaceView.hasPointerCapture()) {
+            requestPointerCaptureSafe()
+        } else if ((!wantLock || showControls) && surfaceView.hasPointerCapture()) {
+            releasePointerCaptureSafe()
+        }
+        cursorLocked = surfaceView.hasPointerCapture()
+
+        if (!padUserOverride) {
+            val wantPad = inGame && !cursorLocked && !mouseActive && !physPadDetected
+            if (wantPad != showGamepad) {
+                setGamepadVisible(wantPad)
+            }
+        }
+        updateSystemPointerIcon()
+    }
+
+    private fun requestPointerCaptureSafe() {
+        if (!started || showControls) return
+        surfaceView.requestFocus()
+        surfaceView.requestPointerCapture()
+        cursorLocked = true
+        RfNative.setCursorLocked(true)
+        if (showGamepad && !padUserOverride) {
+            setGamepadVisible(false)
+        }
+    }
+
+    private fun releasePointerCaptureSafe() {
+        if (surfaceView.hasPointerCapture()) {
+            surfaceView.releasePointerCapture()
+        }
+        cursorLocked = false
+        RfNative.setCursorLocked(false)
+    }
+
+    private fun updateSystemPointerIcon() {
+        val hideSysCursor = started && !showControls && mouseActive
+        surfaceView.pointerIcon = PointerIcon.getSystemIcon(
+            this,
+            if (hideSysCursor) PointerIcon.TYPE_NULL else PointerIcon.TYPE_ARROW
+        )
+    }
+
+    // ---- SurfaceHolder.Callback ----
+
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        val f = holder.surfaceFrame
+        RfNative.surfaceCreated(holder.surface, f.width(), f.height())
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        RfNative.surfaceChanged(width, height)
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        RfNative.surfaceDestroyed()
+    }
+
+    // ---- Touch / Mouse / Pointer Capture / Gamepad Input ----
+
+    private fun isMouseSource(ev: MotionEvent): Boolean {
+        val tool = if (ev.pointerCount > 0) ev.getToolType(0) else MotionEvent.TOOL_TYPE_UNKNOWN
+        return tool == MotionEvent.TOOL_TYPE_MOUSE ||
+            (ev.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE
+    }
+
+    private fun syncMouseButtons(ev: MotionEvent, x: Float, y: Float, areaW: Float, areaH: Float) {
+        val cur = ev.buttonState
+        val changed = cur xor lastMouseButtons
+        if (changed != 0) {
+            val map = arrayOf(
+                MotionEvent.BUTTON_PRIMARY to 1,
+                MotionEvent.BUTTON_SECONDARY to 2,
+                MotionEvent.BUTTON_TERTIARY to 3,
+                MotionEvent.BUTTON_BACK to 4,
+                MotionEvent.BUTTON_FORWARD to 5
+            )
+            for ((mask, btn) in map) {
+                if ((changed and mask) != 0) {
+                    val down = (cur and mask) != 0
+                    val locked = RfNative.mouseEvent(
+                        if (down) 1 else 2, btn, x, y, 0f, 0f, false, areaW, areaH
+                    )
+                    if (locked && !surfaceView.hasPointerCapture()) requestPointerCaptureSafe()
+                }
+            }
+            lastMouseButtons = cur
+        }
+    }
+
+    private fun handleSurfaceHover(v: View, ev: MotionEvent): Boolean {
+        if (!started || showControls) return false
+        if (ev.actionMasked == MotionEvent.ACTION_HOVER_MOVE) {
+            mouseActive = true
+            updateSystemPointerIcon()
+            val locked = RfNative.mouseEvent(
+                3, 0, ev.x, ev.y, 0f, 0f, false, v.width.toFloat(), v.height.toFloat()
+            )
+            if (locked && !surfaceView.hasPointerCapture()) requestPointerCaptureSafe()
+            return true
+        }
+        return false
+    }
+
+    private fun handleCapturedPointer(ev: MotionEvent): Boolean {
+        if (!started || showControls) return false
+        val aw = surfaceView.width.toFloat().coerceAtLeast(1f)
+        val ah = surfaceView.height.toFloat().coerceAtLeast(1f)
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                val dx = ev.x
+                val dy = ev.y
+                if (dx != 0f || dy != 0f) {
+                    RfNative.mouseEvent(3, 0, 0f, 0f, dx, dy, true, aw, ah)
+                }
+                syncMouseButtons(ev, 0f, 0f, aw, ah)
+                return true
+            }
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_BUTTON_PRESS, MotionEvent.ACTION_BUTTON_RELEASE -> {
+                syncMouseButtons(ev, 0f, 0f, aw, ah)
+                return true
+            }
+            MotionEvent.ACTION_SCROLL -> {
+                val vscroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                val hscroll = ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+                if (abs(vscroll) > 0.01f || abs(hscroll) > 0.01f) {
+                    RfNative.wheelEvent(-vscroll * 15f, hscroll * 15f)
+                }
+                return true
+            }
+        }
+        return true
+    }
+
+    private fun handleSurfaceTouch(v: View, ev: MotionEvent): Boolean {
+        if (!started || showControls) return false
+        val aw = v.width.toFloat().coerceAtLeast(1f)
+        val ah = v.height.toFloat().coerceAtLeast(1f)
+
+        if (isMouseSource(ev)) {
+            mouseActive = true
+            updateSystemPointerIcon()
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (ev.buttonState != lastMouseButtons) {
+                        syncMouseButtons(ev, ev.x, ev.y, aw, ah)
+                    } else {
+                        val act = if (ev.actionMasked == MotionEvent.ACTION_DOWN) 1 else 2
+                        val locked = RfNative.mouseEvent(act, 1, ev.x, ev.y, 0f, 0f, false, aw, ah)
+                        if (locked && !surfaceView.hasPointerCapture()) requestPointerCaptureSafe()
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    syncMouseButtons(ev, ev.x, ev.y, aw, ah)
+                    RfNative.mouseEvent(3, 0, ev.x, ev.y, 0f, 0f, false, aw, ah)
+                }
+            }
+            return true
+        }
+
+        // Real finger touch -> exit mouse mode cleanly
+        if (mouseActive || cursorLocked) {
+            mouseActive = false
+            releasePointerCaptureSafe()
+            RfNative.exitMouseMode()
+            updateSystemPointerIcon()
+        }
+
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val idx = ev.actionIndex
+                RfNative.touchPoint(ev.getPointerId(idx), ev.getX(idx), ev.getY(idx), 0)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                for (i in 0 until ev.pointerCount) {
+                    RfNative.touchPoint(ev.getPointerId(i), ev.getX(i), ev.getY(i), 2)
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                val idx = ev.actionIndex
+                RfNative.touchPoint(ev.getPointerId(idx), ev.getX(idx), ev.getY(idx), 1)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                RfNative.touchPoint(0, 0f, 0f, 3)
+            }
+        }
+        return true
+    }
+
+    private fun handleGenericMotion(v: View, ev: MotionEvent): Boolean {
+        if (!started || showControls) return false
+
+        // Mouse scroll wheel (unlocked)
+        if ((ev.source and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE &&
+            ev.actionMasked == MotionEvent.ACTION_SCROLL
+        ) {
+            val vscroll = ev.getAxisValue(MotionEvent.AXIS_VSCROLL)
+            val hscroll = ev.getAxisValue(MotionEvent.AXIS_HSCROLL)
+            if (abs(vscroll) > 0.01f || abs(hscroll) > 0.01f) {
+                RfNative.wheelEvent(-vscroll * 15f, hscroll * 15f)
+            }
+            return true
+        }
+
+        // Physical Bluetooth / USB Gamepad analog sticks, triggers, and D-pad hat
+        val isJoy = (ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
+            (ev.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+        if (isJoy && ev.actionMasked == MotionEvent.ACTION_MOVE) {
+            physPadDetected = true
+            physLx = ev.getAxisValue(MotionEvent.AXIS_X)
+            physLy = ev.getAxisValue(MotionEvent.AXIS_Y)
+            val rz = ev.getAxisValue(MotionEvent.AXIS_RZ)
+            val z = ev.getAxisValue(MotionEvent.AXIS_Z)
+            val rx = ev.getAxisValue(MotionEvent.AXIS_RX)
+            val ry = ev.getAxisValue(MotionEvent.AXIS_RY)
+            physRx = if (abs(z) > abs(rx)) z else rx
+            physRy = if (abs(rz) > abs(ry)) rz else ry
+
+            val lt = maxOf(ev.getAxisValue(MotionEvent.AXIS_LTRIGGER), ev.getAxisValue(MotionEvent.AXIS_BRAKE))
+            val rt = maxOf(ev.getAxisValue(MotionEvent.AXIS_RTRIGGER), ev.getAxisValue(MotionEvent.AXIS_GAS))
+            val hx = ev.getAxisValue(MotionEvent.AXIS_HAT_X)
+            val hy = ev.getAxisValue(MotionEvent.AXIS_HAT_Y)
+
+            var mask = physPadButtons and (
+                RfNative.PAD_ZL or RfNative.PAD_ZR or
+                    RfNative.PAD_LEFT or RfNative.PAD_RIGHT or RfNative.PAD_UP or RfNative.PAD_DOWN
+                ).inv()
+            if (lt > 0.35f) mask = mask or RfNative.PAD_ZL
+            if (rt > 0.35f) mask = mask or RfNative.PAD_ZR
+            if (hx < -0.5f) mask = mask or RfNative.PAD_LEFT
+            if (hx > 0.5f) mask = mask or RfNative.PAD_RIGHT
+            if (hy < -0.5f) mask = mask or RfNative.PAD_UP
+            if (hy > 0.5f) mask = mask or RfNative.PAD_DOWN
+            physPadButtons = mask
+            RfNative.physicalPadState(physPadButtons, physLx, physLy, physRx, physRy)
+            return true
+        }
+        return false
+    }
+
+    private fun mapGamepadButton(keyCode: Int): Int = when (keyCode) {
+        KeyEvent.KEYCODE_BUTTON_A -> RfNative.PAD_A
+        KeyEvent.KEYCODE_BUTTON_B -> RfNative.PAD_B
+        KeyEvent.KEYCODE_BUTTON_X -> RfNative.PAD_X
+        KeyEvent.KEYCODE_BUTTON_Y -> RfNative.PAD_Y
+        KeyEvent.KEYCODE_BUTTON_L1 -> RfNative.PAD_L
+        KeyEvent.KEYCODE_BUTTON_R1 -> RfNative.PAD_R
+        KeyEvent.KEYCODE_BUTTON_L2 -> RfNative.PAD_ZL
+        KeyEvent.KEYCODE_BUTTON_R2 -> RfNative.PAD_ZR
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> RfNative.PAD_LS
+        KeyEvent.KEYCODE_BUTTON_THUMBR -> RfNative.PAD_RS
+        KeyEvent.KEYCODE_BUTTON_START -> RfNative.PAD_MENU
+        KeyEvent.KEYCODE_BUTTON_SELECT -> RfNative.PAD_BACK
+        else -> 0
+    }
+
+    private fun handlePhysicalKey(keyCode: Int, ev: KeyEvent, down: Boolean): Boolean {
+        if (!started) return false
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+            keyCode == KeyEvent.KEYCODE_VOLUME_MUTE
+        ) {
+            return false
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK && !down) {
+            if (showControls) {
+                setHudVisible(false)
+            } else {
+                pulseKey(KeyEvent.KEYCODE_ESCAPE)
+            }
+            return true
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK) return true
+
+        val isPadSrc = (ev.source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (ev.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        val padBit = mapGamepadButton(keyCode)
+        if (padBit != 0 || (isPadSrc && keyCode in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT)) {
+            physPadDetected = true
+            val bit = if (padBit != 0) padBit else when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> RfNative.PAD_LEFT
+                KeyEvent.KEYCODE_DPAD_RIGHT -> RfNative.PAD_RIGHT
+                KeyEvent.KEYCODE_DPAD_UP -> RfNative.PAD_UP
+                KeyEvent.KEYCODE_DPAD_DOWN -> RfNative.PAD_DOWN
+                else -> 0
+            }
+            if (bit != 0) {
+                physPadButtons = if (down) (physPadButtons or bit) else (physPadButtons and bit.inv())
+                RfNative.physicalPadState(physPadButtons, physLx, physLy, physRx, physRy)
+            }
+            return true
+        }
+
+        val res = RfNative.keyEvent(keyCode, down)
+        if (res == 2) {
+            if (surfaceView.hasPointerCapture()) releasePointerCaptureSafe() else requestPointerCaptureSafe()
+            return true
+        }
+        return res != 0
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handlePhysicalKey(keyCode, event, true)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (handlePhysicalKey(keyCode, event, false)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+}

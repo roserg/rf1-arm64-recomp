@@ -1,0 +1,8 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "Red Faction HarmonyOS entry module",
+  "dependencies": {
+    "librf1.so": "file:./src/main/cpp/types/librf1"
+  }
+}

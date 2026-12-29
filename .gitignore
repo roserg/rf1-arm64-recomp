@@ -1,0 +1,47 @@
+# Auto-generated AOT C++ translation units (recompiled locally from user's RF.exe)
+native/recomp/rf_recomp_gen_*.cpp
+native/recomp/rf_recomp_decls.h
+native/recomp/rf_recomp_extra_decls.h
+native/recomp/rf_recomp_table.cpp
+
+# Proprietary game data, saves, and local screenshots (never commit)
+game_data/
+savegame_backup/
+images/
+tools/rf_shot_*.jpeg
+tools/rf_shot_*.png
+tools/rf_pe_report.txt
+tools/rf_symbols.tsv
+tools/pylibs/
+tools/rfhmos_cli/
+public_release/
+third_party/
+
+# Signing secrets & machine-specific configs
+harmony/build-profile.json5
+android/local.properties
+android/keystore.properties
+*.jks
+*.keystore
+*.p12
+*.p7b
+*.cer
+*.csr
+
+# Build outputs & IDE caches
+**/build/
+**/.cxx/
+**/.gradle/
+**/.kotlin/
+**/.hvigor/
+**/.idea/
+**/oh_modules/
+**/__pycache__/
+*.pyc
+*.apk
+*.aab
+*.hap
+*.app
+*.log
+.DS_Store
+Thumbs.db
