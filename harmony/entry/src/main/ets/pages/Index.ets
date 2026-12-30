@@ -190,15 +190,16 @@ struct Index {
     let gsx: number = this.gravX;
     let gsy: number = this.gravY;
     let gsz: number = this.gravZ;
+    // HarmonyOS display.rotation is clockwise (1 = 90° CW, 3 = 270° CW / 90° CCW)
     if (this.dispRot === 1) {
-      sx = -ry; sy = rx; sz = rz;
-      gsx = -this.gravY; gsy = this.gravX; gsz = this.gravZ;
+      sx = ry; sy = -rx; sz = rz;
+      gsx = this.gravY; gsy = -this.gravX; gsz = this.gravZ;
     } else if (this.dispRot === 2) {
       sx = -rx; sy = -ry; sz = rz;
       gsx = -this.gravX; gsy = -this.gravY; gsz = this.gravZ;
     } else if (this.dispRot === 3) {
-      sx = ry; sy = -rx; sz = rz;
-      gsx = this.gravY; gsy = -this.gravX; gsz = this.gravZ;
+      sx = -ry; sy = rx; sz = rz;
+      gsx = -this.gravY; gsy = this.gravX; gsz = this.gravZ;
     }
 
     let ux: number = 0;
