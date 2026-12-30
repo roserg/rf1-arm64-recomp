@@ -68,7 +68,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, SensorEventListener {
     private lateinit var hudDrawerScroll: ScrollView
     private lateinit var hudDrawer: LinearLayout
     private lateinit var stickView: VirtualStickView
-    private lateinit var rightButtonsCol: LinearLayout
+    private val touchOverlayViews = mutableListOf<View>()
 
     // HUD dynamic labels/containers
     private lateinit var hudFpsGpuText: TextView
@@ -627,9 +627,72 @@ class MainActivity : Activity(), SurfaceHolder.Callback, SensorEventListener {
     }
 
     private fun buildTouchControlsOverlay() {
-        // Add stickView and rightButtonsCol as DIRECT children of rootLayout (NOT inside a
-        // full-screen FrameLayout!) so Android ViewGroup motion-event splitting routes a second
-        // finger on the viewport directly to surfaceView for simultaneous movement + camera look!
+        // Add each ergonomic touch control directly to rootLayout (NOT inside a full-screen
+        // wrapper or rectangular grid) so empty space between buttons passes straight through
+        // to surfaceView for smooth multi-touch camera look!
+        touchOverlayViews.clear()
+
+        fun circleBg(fill: Int, stroke: Int, strokeDp: Int = 1): GradientDrawable =
+            GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(fill)
+                setStroke(dp(strokeDp), stroke)
+            }
+
+        fun makeCircleBtn(
+            label: String,
+            sizeDp: Int,
+            fillColor: Int,
+            pressedColor: Int,
+            strokeColor: Int,
+            textColor: Int = Color.WHITE,
+            textSp: Float = 11f,
+            bold: Boolean = false,
+            onState: (Boolean) -> Unit
+        ): Button = Button(this).apply {
+            text = label
+            isAllCaps = false
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, textSp)
+            if (bold) typeface = Typeface.DEFAULT_BOLD
+            background = circleBg(fillColor, strokeColor, 1)
+            setPadding(0, 0, 0, 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            visibility = View.GONE
+            setOnTouchListener { _, ev ->
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        background = circleBg(pressedColor, Color.argb(210, 255, 255, 255), 2)
+                        onState(true)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        background = circleBg(fillColor, strokeColor, 1)
+                        onState(false)
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
+
+        fun addOverlay(v: View, lp: FrameLayout.LayoutParams) {
+            v.visibility = View.GONE
+            rootLayout.addView(v, lp)
+            touchOverlayViews.add(v)
+        }
+
+        val darkFill = Color.argb(118, 16, 20, 28)
+        val darkPressed = Color.argb(185, 60, 74, 96)
+        val ringSoft = Color.argb(105, 230, 237, 243)
+        val fireFill = Color.argb(165, 184, 50, 39)
+        val firePressed = Color.argb(225, 229, 64, 48)
+        val fireRing = Color.argb(180, 255, 180, 165)
+
+        // 1. Bottom-left: Movement Analog Stick (clean, no left FIRE button)
         stickView = VirtualStickView(this) { nx, ny ->
             RfNative.virtualPadState(0, nx, ny, 0f, 0f)
         }.apply {
@@ -637,83 +700,165 @@ class MainActivity : Activity(), SurfaceHolder.Callback, SensorEventListener {
         }
         rootLayout.addView(
             stickView,
-            FrameLayout.LayoutParams(dp(156), dp(156), Gravity.BOTTOM or Gravity.START).apply {
+            FrameLayout.LayoutParams(dp(148), dp(148), Gravity.BOTTOM or Gravity.START).apply {
                 leftMargin = dp(24)
-                bottomMargin = dp(24)
+                bottomMargin = dp(22)
             }
         )
 
-        // Bottom-right FPS action button grid (matching HarmonyOS layout)
-        rightButtonsCol = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.END
-            visibility = View.GONE
+        // 2. Top-center utility pills: ESC & LOG (keeps top-left health HUD & top-right ammo HUD clear)
+        val topUtilRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             isMotionEventSplittingEnabled = true
         }
-        val rightCol = rightButtonsCol
-
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row1.addView(makeTouchTapBtn("WEAP", 56, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
-            if (down) RfNative.wheelEvent(20f, 0f)
+        topUtilRow.addView(makeTouchTapBtn("ESC", 46, 30, Color.argb(135, 16, 20, 28), Color.parseColor("#FFB86C")) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_ESCAPE, down)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).leftMargin = 0
         })
-        row1.addView(makeTouchTapBtn("RLD", 52, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
-            RfNative.keyEvent(KeyEvent.KEYCODE_R, down)
-        })
-        row1.addView(makeTouchTapBtn("LOG", 48, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+        topUtilRow.addView(makeTouchTapBtn("LOG", 46, 30, Color.argb(135, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
             RfNative.keyEvent(KeyEvent.KEYCODE_M, down)
         })
-        row1.addView(makeTouchTapBtn("ESC", 44, 36, Color.argb(120, 16, 20, 28), Color.parseColor("#FFB86C")) { down ->
-            RfNative.keyEvent(KeyEvent.KEYCODE_ESCAPE, down)
-        })
-        rightCol.addView(row1, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row2.addView(makeTouchTapBtn("FIRE", 78, 52, Color.argb(160, 184, 50, 39), Color.WHITE, bold = true) { down ->
-            touchMouseMask = if (down) (touchMouseMask or 1) else (touchMouseMask and 1.inv())
-            RfNative.mouseDelta(0, 0, touchMouseMask)
-        })
-        row2.addView(makeTouchTapBtn("ALT", 62, 52, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
-            touchMouseMask = if (down) (touchMouseMask or 2) else (touchMouseMask and 2.inv())
-            RfNative.mouseDelta(0, 0, touchMouseMask)
-        })
-        row2.addView(makeTouchTapBtn("HOLST", 60, 52, Color.argb(120, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
-            RfNative.keyEvent(KeyEvent.KEYCODE_H, down)
-        })
-        rightCol.addView(row2, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        val row3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row3.addView(makeTouchTapBtn("JUMP", 66, 44, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
-            RfNative.keyEvent(KeyEvent.KEYCODE_SPACE, down)
-        })
-        lateinit var crchBtn: Button
-        crchBtn = makeTouchTapBtn("CRCH", 66, 44, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
-            if (down) {
-                isCrouching = !isCrouching
-                RfNative.keyEvent(KeyEvent.KEYCODE_C, isCrouching)
-                crchBtn.background = roundedBg(
-                    if (isCrouching) Color.argb(180, 184, 50, 39) else Color.argb(120, 16, 20, 28), 8
-                )
-            }
-        }
-        row3.addView(crchBtn)
-        row3.addView(makeTouchTapBtn("USE", 66, 44, Color.argb(120, 16, 20, 28), Color.WHITE) { down ->
-            RfNative.keyEvent(KeyEvent.KEYCODE_E, down)
-        })
-        rightCol.addView(row3)
-
-        rootLayout.addView(
-            rightCol,
+        addOverlay(
+            topUtilRow,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM or Gravity.END
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
             ).apply {
-                rightMargin = dp(20)
-                bottomMargin = dp(22)
+                topMargin = dp(10)
+            }
+        )
+
+        // 3. Top-right below bullets/ammo HUD: RLD, USE, ALT with generous spacing
+        val screenShortPx = minOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+        val belowAmmoTopPx = maxOf(dp(84), (screenShortPx * 0.21f).toInt())
+        val topRightRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isMotionEventSplittingEnabled = true
+        }
+        topRightRow.addView(
+            makeCircleBtn("RLD", 48, darkFill, darkPressed, ringSoft, Color.parseColor("#E6EDF3"), 10f) { down ->
+                RfNative.keyEvent(KeyEvent.KEYCODE_R, down)
+            }.apply {
+                visibility = View.VISIBLE
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(14) }
+            }
+        )
+        topRightRow.addView(
+            makeCircleBtn("USE", 48, darkFill, darkPressed, Color.argb(145, 102, 255, 136), Color.parseColor("#C8FACC"), 10f, bold = true) { down ->
+                RfNative.keyEvent(KeyEvent.KEYCODE_E, down)
+            }.apply {
+                visibility = View.VISIBLE
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(14) }
+            }
+        )
+        topRightRow.addView(
+            makeCircleBtn("ALT", 48, darkFill, darkPressed, Color.argb(145, 255, 184, 108), Color.parseColor("#FFB86C"), 11f, bold = true) { down ->
+                touchMouseMask = if (down) (touchMouseMask or 2) else (touchMouseMask and 2.inv())
+                RfNative.mouseDelta(0, 0, touchMouseMask)
+            }.apply {
+                visibility = View.VISIBLE
+                layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            }
+        )
+        addOverlay(
+            topRightRow,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = belowAmmoTopPx
+                rightMargin = dp(18)
+            }
+        )
+
+        // 4. Bottom-center compact weapon switcher bar (PUBG / CODM style)
+        val weapBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            isMotionEventSplittingEnabled = true
+        }
+        weapBar.addView(makeTouchTapBtn("◀", 38, 32, Color.argb(125, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+            if (down) RfNative.wheelEvent(-20f, 0f)
+        }.apply {
+            (layoutParams as LinearLayout.LayoutParams).leftMargin = 0
+        })
+        weapBar.addView(makeTouchTapBtn("WEAP ▶", 66, 32, Color.argb(125, 16, 20, 28), Color.parseColor("#E6EDF3")) { down ->
+            if (down) RfNative.wheelEvent(20f, 0f)
+        })
+        weapBar.addView(makeTouchTapBtn("HOLST", 54, 32, Color.argb(125, 16, 20, 28), Color.parseColor("#B8C4D0")) { down ->
+            RfNative.keyEvent(KeyEvent.KEYCODE_H, down)
+        })
+        addOverlay(
+            weapBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(14)
+            }
+        )
+
+        // 5. Bottom-right combat cluster: FIRE, JUMP, CRCH with wide ergonomic spacing
+        // Primary FIRE (74dp crimson circle)
+        addOverlay(
+            makeCircleBtn("FIRE", 74, fireFill, firePressed, fireRing, Color.WHITE, 13f, bold = true) { down ->
+                touchMouseMask = if (down) (touchMouseMask or 1) else (touchMouseMask and 1.inv())
+                RfNative.mouseDelta(0, 0, touchMouseMask)
+            },
+            FrameLayout.LayoutParams(dp(74), dp(74), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(26)
+                bottomMargin = dp(54)
+            }
+        )
+
+        // JUMP (56dp circle well above FIRE — 42dp open gap)
+        addOverlay(
+            makeCircleBtn("JUMP", 56, darkFill, darkPressed, ringSoft, Color.WHITE, 11f, bold = true) { down ->
+                RfNative.keyEvent(KeyEvent.KEYCODE_SPACE, down)
+            },
+            FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(28)
+                bottomMargin = dp(170)
+            }
+        )
+
+        // CRCH (54dp toggle circle well to the left of FIRE — 42dp open gap)
+        lateinit var crchBtn: Button
+        crchBtn = Button(this).apply {
+            text = "CRCH"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            background = circleBg(darkFill, ringSoft, 1)
+            setPadding(0, 0, 0, 0)
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = 0
+            minimumHeight = 0
+            setOnTouchListener { _, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+                    isCrouching = !isCrouching
+                    RfNative.keyEvent(KeyEvent.KEYCODE_C, isCrouching)
+                    crchBtn.background = circleBg(
+                        if (isCrouching) Color.argb(185, 184, 50, 39) else darkFill,
+                        if (isCrouching) fireRing else ringSoft,
+                        1
+                    )
+                }
+                true
+            }
+        }
+        addOverlay(
+            crchBtn,
+            FrameLayout.LayoutParams(dp(54), dp(54), Gravity.BOTTOM or Gravity.END).apply {
+                rightMargin = dp(142)
+                bottomMargin = dp(50)
             }
         )
     }
@@ -1092,7 +1237,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback, SensorEventListener {
         showGamepad = visible
         val vis = if (visible && started) View.VISIBLE else View.GONE
         stickView.visibility = vis
-        rightButtonsCol.visibility = vis
+        for (v in touchOverlayViews) {
+            v.visibility = vis
+        }
         padToggleBtn.text = if (visible) "Pad: ON" else "Pad"
         padToggleBtn.background = roundedBg(
             if (visible) Color.argb(180, 184, 50, 39) else Color.argb(140, 16, 20, 28), 6

@@ -1137,119 +1137,157 @@ struct Index {
       }
 
       if (this.showGamepad) {
-        // Bottom-left Virtual Analog Thumbstick (smooth multi-touch movement)
+        // 1. Bottom-left: Virtual Analog Movement Stick (clean, no left FIRE button)
         Canvas(this.stickCtx)
           .width(this.stickSize)
           .height(this.stickSize)
-          .position({ x: 26, y: '67%' })
+          .position({ left: 24, bottom: 22 })
           .hitTestBehavior(HitTestMode.Block)
           .onReady(() => this.drawVirtualStick())
           .onAreaChange(() => this.drawVirtualStick())
           .onTouch((ev: TouchEvent) => this.handleStickTouch(ev))
 
-        // Bottom-right FPS action buttons
-        Column({ space: 6 }) {
-          Row({ space: 6 }) {
-            Button('WEAP')
-              .width(56).height(34).padding(0).fontSize(11).backgroundColor('#7010141C').fontColor('#E6EDF3')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.wheelEvent(20, 0);
-                ev.stopPropagation();
-              })
-            Button('RLD')
-              .width(52).height(34).padding(0).fontSize(11).backgroundColor('#7010141C').fontColor('#E6EDF3')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.keyEvent(2034, true);
-                else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2034, false);
-                ev.stopPropagation();
-              })
-            Button('LOG')
-              .width(48).height(34).padding(0).fontSize(11).backgroundColor('#7010141C').fontColor('#E6EDF3')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.keyEvent(2029, true);
-                else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2029, false);
-                ev.stopPropagation();
-              })
-            Button('ESC')
-              .width(44).height(34).padding(0).fontSize(10).backgroundColor('#7010141C').fontColor('#FFB86C')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.keyEvent(2070, true);
-                else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2070, false);
-                ev.stopPropagation();
-              })
-          }
-          Row({ space: 6 }) {
-            Button('FIRE')
-              .width(78).height(52).padding(0).fontSize(14).fontWeight(FontWeight.Bold)
-              .backgroundColor('#99B83227').fontColor('#FFFFFF')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) {
-                  this.touchMouseMask |= 1;
-                  rf.mouseDelta(0, 0, this.touchMouseMask);
-                } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                  this.touchMouseMask &= ~1;
-                  rf.mouseDelta(0, 0, this.touchMouseMask);
-                }
-                ev.stopPropagation();
-              })
-            Button('ALT')
-              .width(62).height(52).padding(0).fontSize(12).backgroundColor('#7010141C').fontColor('#FFFFFF')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) {
-                  this.touchMouseMask |= 2;
-                  rf.mouseDelta(0, 0, this.touchMouseMask);
-                } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
-                  this.touchMouseMask &= ~2;
-                  rf.mouseDelta(0, 0, this.touchMouseMask);
-                }
-                ev.stopPropagation();
-              })
-            Button('HOLST')
-              .width(60).height(52).padding(0).fontSize(11).backgroundColor('#7010141C').fontColor('#E6EDF3')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.keyEvent(2024, true);
-                else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2024, false);
-                ev.stopPropagation();
-              })
-          }
-          Row({ space: 6 }) {
-            Button('JUMP')
-              .width(66).height(44).padding(0).fontSize(11).backgroundColor('#7010141C').fontColor('#FFFFFF')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.keyEvent(2050, true);
-                else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2050, false);
-                ev.stopPropagation();
-              })
-            Button('CRCH')
-              .width(66).height(44).padding(0).fontSize(11)
-              .backgroundColor(this.isCrouching ? '#A8B83227' : '#7010141C').fontColor('#FFFFFF')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) {
-                  this.isCrouching = !this.isCrouching;
-                  rf.keyEvent(2019, this.isCrouching);
-                }
-                ev.stopPropagation();
-              })
-            Button('USE')
-              .width(66).height(44).padding(0).fontSize(11).backgroundColor('#7010141C').fontColor('#FFFFFF')
-              .hitTestBehavior(HitTestMode.Block)
-              .onTouch((ev: TouchEvent) => {
-                if (ev.type === TouchType.Down) rf.keyEvent(2021, true);
-                else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2021, false);
-                ev.stopPropagation();
-              })
-          }
+        // 2. Top-center utility pills: ESC & LOG (keeps top-left health HUD & top-right ammo HUD clear)
+        Row({ space: 6 }) {
+          Button('ESC')
+            .width(46).height(30).padding(0).fontSize(11)
+            .backgroundColor('#8610141C').fontColor('#FFB86C').borderRadius(8)
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.keyEvent(2070, true);
+              else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2070, false);
+              ev.stopPropagation();
+            })
+          Button('LOG')
+            .width(46).height(30).padding(0).fontSize(11)
+            .backgroundColor('#8610141C').fontColor('#E6EDF3').borderRadius(8)
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.keyEvent(2029, true);
+              else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2029, false);
+              ev.stopPropagation();
+            })
         }
-        .position({ x: '72%', y: '66%' })
+        .position({ left: '50%', top: 10 })
+        .translate({ x: '-50%' })
+
+        // 3. Top-right below bullets/ammo HUD: RLD, USE, ALT with generous spacing
+        Row({ space: 14 }) {
+          Button('RLD')
+            .width(48).height(48).padding(0).fontSize(10)
+            .backgroundColor('#7610141C').fontColor('#E6EDF3')
+            .border({ width: 1, color: '#6AE6EDF3', radius: 24 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.keyEvent(2034, true);
+              else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2034, false);
+              ev.stopPropagation();
+            })
+          Button('USE')
+            .width(48).height(48).padding(0).fontSize(10).fontWeight(FontWeight.Bold)
+            .backgroundColor('#7610141C').fontColor('#C8FACC')
+            .border({ width: 1, color: '#9066FF88', radius: 24 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.keyEvent(2021, true);
+              else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2021, false);
+              ev.stopPropagation();
+            })
+          Button('ALT')
+            .width(48).height(48).padding(0).fontSize(11).fontWeight(FontWeight.Bold)
+            .backgroundColor('#7610141C').fontColor('#FFB86C')
+            .border({ width: 1, color: '#90FFB86C', radius: 24 })
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) {
+                this.touchMouseMask |= 2;
+                rf.mouseDelta(0, 0, this.touchMouseMask);
+              } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+                this.touchMouseMask &= ~2;
+                rf.mouseDelta(0, 0, this.touchMouseMask);
+              }
+              ev.stopPropagation();
+            })
+        }
+        .position({ right: 18, top: '21%' })
+
+        // 4. Bottom-center compact weapon switcher bar (PUBG / CODM style)
+        Row({ space: 6 }) {
+          Button('◀')
+            .width(38).height(32).padding(0).fontSize(11)
+            .backgroundColor('#7E10141C').fontColor('#E6EDF3').borderRadius(8)
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.wheelEvent(-20, 0);
+              ev.stopPropagation();
+            })
+          Button('WEAP ▶')
+            .width(66).height(32).padding(0).fontSize(11)
+            .backgroundColor('#7E10141C').fontColor('#E6EDF3').borderRadius(8)
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.wheelEvent(20, 0);
+              ev.stopPropagation();
+            })
+          Button('HOLST')
+            .width(54).height(32).padding(0).fontSize(11)
+            .backgroundColor('#7E10141C').fontColor('#B8C4D0').borderRadius(8)
+            .hitTestBehavior(HitTestMode.Block)
+            .onTouch((ev: TouchEvent) => {
+              if (ev.type === TouchType.Down) rf.keyEvent(2024, true);
+              else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2024, false);
+              ev.stopPropagation();
+            })
+        }
+        .position({ left: '50%', bottom: 14 })
+        .translate({ x: '-50%' })
+
+        // 5. Bottom-right combat cluster: FIRE, JUMP, CRCH with wide ergonomic spacing
+        // Primary FIRE (74vp crimson circle)
+        Button('FIRE')
+          .width(74).height(74).padding(0).fontSize(13).fontWeight(FontWeight.Bold)
+          .backgroundColor('#A5B83227').fontColor('#FFFFFF')
+          .border({ width: 1.5, color: '#B4FFB4A5', radius: 37 })
+          .position({ right: 26, bottom: 54 })
+          .hitTestBehavior(HitTestMode.Block)
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Down) {
+              this.touchMouseMask |= 1;
+              rf.mouseDelta(0, 0, this.touchMouseMask);
+            } else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) {
+              this.touchMouseMask &= ~1;
+              rf.mouseDelta(0, 0, this.touchMouseMask);
+            }
+            ev.stopPropagation();
+          })
+
+        // JUMP (56vp circle well above FIRE — 42vp open gap)
+        Button('JUMP')
+          .width(56).height(56).padding(0).fontSize(11).fontWeight(FontWeight.Bold)
+          .backgroundColor('#7610141C').fontColor('#FFFFFF')
+          .border({ width: 1, color: '#6AE6EDF3', radius: 28 })
+          .position({ right: 28, bottom: 170 })
+          .hitTestBehavior(HitTestMode.Block)
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Down) rf.keyEvent(2050, true);
+            else if (ev.type === TouchType.Up || ev.type === TouchType.Cancel) rf.keyEvent(2050, false);
+            ev.stopPropagation();
+          })
+
+        // CRCH (54vp toggle circle well to the left of FIRE — 42vp open gap)
+        Button('CRCH')
+          .width(54).height(54).padding(0).fontSize(10)
+          .backgroundColor(this.isCrouching ? '#B8B83227' : '#7610141C').fontColor('#FFFFFF')
+          .border({ width: 1, color: this.isCrouching ? '#B4FFB4A5' : '#6AE6EDF3', radius: 27 })
+          .position({ right: 142, bottom: 50 })
+          .hitTestBehavior(HitTestMode.Block)
+          .onTouch((ev: TouchEvent) => {
+            if (ev.type === TouchType.Down) {
+              this.isCrouching = !this.isCrouching;
+              rf.keyEvent(2019, this.isCrouching);
+            }
+            ev.stopPropagation();
+          })
       }
     }
     .width('100%')
