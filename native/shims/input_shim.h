@@ -411,9 +411,14 @@ public:
     }
 
     // Gyroscope aiming delta (applied only in 3D gameplay, never interferes with menus or buttons)
-    void on_gyro_delta(float dx, float dy) {
+    void on_gyro_delta(float dx, float dy, bool ads_only = false) {
         std::lock_guard<std::mutex> lk(mu_);
         if (!in_gameplay_) return;
+        if (ads_only) {
+            constexpr uint32_t kAdsFirePadMask = (1u << 6) | (1u << 8) | (1u << 9); // L | ZL | ZR
+            bool active = btn_down_[0] || btn_down_[1] || ((phys_btns_ & kAdsFirePadMask) != 0);
+            if (!active) return;
+        }
         if (dx != 0.0f || dy != 0.0f) {
             dx_rem_ += std::clamp(dx, -250.0f, 250.0f);
             dy_rem_ += std::clamp(dy, -250.0f, 250.0f);

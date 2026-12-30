@@ -3,6 +3,8 @@ import { fileIo, fileUri, fileShare, picker } from '@kit.CoreFileKit';
 import { common } from '@kit.AbilityKit';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { pointer } from '@kit.InputKit';
+import { sensor } from '@kit.SensorServiceKit';
+import { display } from '@kit.ArkUI';
 
 @Entry
 @Component
@@ -22,6 +24,9 @@ struct Index {
   @State gamepadState: number = 0;
   @State mouseSens: number = 1.0;
   @State lookSens: number = 1.0;
+  @State gyroMode: number = 0; // 0=OFF, 1=ON, 2=ADS/Fire
+  @State gyroSens: number = 1.0;
+  @State gyroInvertY: boolean = false;
   @State lanIp: string = '';
   @State activeMod: string = '';
   @State modList: string[] = [];
@@ -51,6 +56,15 @@ struct Index {
   private realLeftMouseDown: boolean = false;
   private inGameplay: boolean = false;
   private touchMouseMask: number = 0;
+  private gyroRegistered: boolean = false;
+  private gyroLastTsNs: number = 0;
+  private gravX: number = 0;
+  private gravY: number = 9.81;
+  private gravZ: number = 0;
+  private hasGravity: boolean = false;
+  private pageVisible: boolean = true;
+  private dispRot: number = 0;
+  private dispRotLastMs: number = 0;
   @State needsFolder: boolean = false;
   @State folderError: string = '';
 
@@ -63,13 +77,191 @@ struct Index {
   private readonly stickSize: number = 156;
   private readonly stickRadius: number = 58;
 
+  aboutToAppear(): void {
+    this.loadGyroConfig();
+    this.syncGyroRegistration(true);
+  }
+
+  onPageShow(): void {
+    this.pageVisible = true;
+    this.syncGyroRegistration(true);
+  }
+
+  onPageHide(): void {
+    this.pageVisible = false;
+    this.syncGyroRegistration(false);
+  }
+
   aboutToDisappear(): void {
+    this.syncGyroRegistration(false);
     if (this.hudTimer >= 0) {
       clearInterval(this.hudTimer);
       this.hudTimer = -1;
     }
     this.applyCursorLock(false);
     rf.stop();
+  }
+
+  private gyroConfigPath(): string {
+    return this.filesDir + '/rf_gyro.txt';
+  }
+
+  private loadGyroConfig(): void {
+    if (this.filesDir.length === 0) {
+      return;
+    }
+    try {
+      const p: string = this.gyroConfigPath();
+      if (fileIo.accessSync(p)) {
+        const parts: string[] = fileIo.readTextSync(p).trim().split(/\s+/);
+        if (parts.length >= 1) {
+          const m: number = Number.parseInt(parts[0], 10);
+          if (!Number.isNaN(m) && m >= 0 && m <= 2) {
+            this.gyroMode = m;
+          }
+        }
+        if (parts.length >= 2) {
+          const s: number = Number.parseFloat(parts[1]);
+          if (!Number.isNaN(s) && s >= 0.2 && s <= 4.0) {
+            this.gyroSens = Math.round(s * 10) / 10;
+          }
+        }
+        if (parts.length >= 3) {
+          this.gyroInvertY = parts[2] === '1';
+        }
+      }
+    } catch (e) { }
+  }
+
+  private saveGyroConfig(): void {
+    if (this.filesDir.length === 0) {
+      return;
+    }
+    try {
+      const f = fileIo.openSync(
+        this.gyroConfigPath(),
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY
+      );
+      try {
+        fileIo.writeSync(f.fd, `${this.gyroMode} ${this.gyroSens.toFixed(1)} ${this.gyroInvertY ? 1 : 0}\n`);
+      } finally {
+        fileIo.closeSync(f);
+      }
+    } catch (e) { }
+  }
+
+  private onGravData = (data: sensor.GravityResponse): void => {
+    this.gravX = data.x;
+    this.gravY = data.y;
+    this.gravZ = data.z;
+    this.hasGravity = true;
+  };
+
+  private onGyroData = (data: sensor.GyroscopeResponse): void => {
+    const ts: number = data.timestamp;
+    if (this.gyroLastTsNs === 0) {
+      this.gyroLastTsNs = ts;
+      return;
+    }
+    let dt: number = (ts - this.gyroLastTsNs) * 1e-9;
+    this.gyroLastTsNs = ts;
+    if (dt < 0.001 || dt > 0.05) {
+      dt = Math.max(0.001, Math.min(0.05, dt));
+    }
+
+    if (!this.started || this.showControls || !this.inGameplay || this.gyroMode === 0) {
+      return;
+    }
+
+    const nowMs: number = Date.now();
+    if (nowMs - this.dispRotLastMs > 500) {
+      this.dispRotLastMs = nowMs;
+      try {
+        this.dispRot = display.getDefaultDisplaySync().rotation;
+      } catch (e) { }
+    }
+
+    const rx: number = data.x;
+    const ry: number = data.y;
+    const rz: number = data.z;
+    let sx: number = rx;
+    let sy: number = ry;
+    let sz: number = rz;
+    let gsx: number = this.gravX;
+    let gsy: number = this.gravY;
+    let gsz: number = this.gravZ;
+    if (this.dispRot === 1) {
+      sx = -ry; sy = rx; sz = rz;
+      gsx = -this.gravY; gsy = this.gravX; gsz = this.gravZ;
+    } else if (this.dispRot === 2) {
+      sx = -rx; sy = -ry; sz = rz;
+      gsx = -this.gravX; gsy = -this.gravY; gsz = this.gravZ;
+    } else if (this.dispRot === 3) {
+      sx = ry; sy = -rx; sz = rz;
+      gsx = this.gravY; gsy = -this.gravX; gsz = this.gravZ;
+    }
+
+    let ux: number = 0;
+    let uy: number = 1;
+    let uz: number = 0;
+    if (this.hasGravity) {
+      const gLen: number = Math.sqrt(gsx * gsx + gsy * gsy + gsz * gsz);
+      if (gLen > 1.0) {
+        ux = gsx / gLen;
+        uy = gsy / gLen;
+        uz = gsz / gLen;
+      }
+    }
+
+    const worldYaw: number = sx * ux + sy * uy + sz * uz;
+    const pitchRate: number = sx;
+
+    const dz: number = 0.015;
+    let yawClean: number = 0;
+    if (worldYaw > dz) {
+      yawClean = worldYaw - dz;
+    } else if (worldYaw < -dz) {
+      yawClean = worldYaw + dz;
+    }
+    let pitchClean: number = 0;
+    if (pitchRate > dz) {
+      pitchClean = pitchRate - dz;
+    } else if (pitchRate < -dz) {
+      pitchClean = pitchRate + dz;
+    }
+
+    const dx: number = -yawClean * dt * 650.0 * this.gyroSens;
+    const dy: number = -pitchClean * dt * 550.0 * this.gyroSens * (this.gyroInvertY ? -1.0 : 1.0);
+    if (dx !== 0 || dy !== 0) {
+      rf.gyroDelta(dx, dy, this.gyroMode === 2);
+    }
+  };
+
+  private syncGyroRegistration(active: boolean): void {
+    const want: boolean = active && this.pageVisible && this.gyroMode !== 0;
+    if (want && !this.gyroRegistered) {
+      this.gyroLastTsNs = 0;
+      this.hasGravity = false;
+      try {
+        sensor.on(sensor.SensorId.GYROSCOPE, this.onGyroData, { interval: 'game' });
+        try {
+          sensor.on(sensor.SensorId.GRAVITY, this.onGravData, { interval: 'game' });
+        } catch (e2) { }
+        this.gyroRegistered = true;
+      } catch (e) {
+        hilog.warn(0x5246, 'RF1', 'Gyro sensor register failed: %{public}s', JSON.stringify(e));
+        this.gyroMode = 0;
+      }
+    } else if (!want && this.gyroRegistered) {
+      try {
+        sensor.off(sensor.SensorId.GYROSCOPE, this.onGyroData);
+      } catch (e) { }
+      try {
+        sensor.off(sensor.SensorId.GRAVITY, this.onGravData);
+      } catch (e) { }
+      this.gyroRegistered = false;
+      this.gyroLastTsNs = 0;
+    }
   }
 
   onBackPress(): boolean {
@@ -258,7 +450,7 @@ struct Index {
         }
       }
       // Hide OS cursor while locked in gameplay OR while hovering RF's own menu cursor (show on HUD drawer or top-right pills)
-      const overTopPills: boolean = !locked && this.areaW > 0 && this.lastMouseX > this.areaW - 260 && this.lastMouseY < 52;
+      const overTopPills: boolean = !locked && this.areaW > 0 && this.lastMouseX > this.areaW - 350 && this.lastMouseY < 52;
       const showSysPtr: boolean = this.showControls || (!locked && (!this.mouseHoverSeen || overTopPills || (inGame && !locked)));
       this.setSystemPointerVisible(showSysPtr);
     } catch (e) {
@@ -321,7 +513,7 @@ struct Index {
         this.showGamepad = false;
       }
     }
-    const overTopPills: boolean = !lockedNow && this.areaW > 0 && x > this.areaW - 260 && y < 52;
+    const overTopPills: boolean = !lockedNow && this.areaW > 0 && x > this.areaW - 350 && y < 52;
     this.setSystemPointerVisible(this.showControls || overTopPills);
     return lockedNow;
   }
@@ -353,8 +545,8 @@ struct Index {
     } else {
       return;
     }
-    // Keep top-right HUD / Pad pill buttons clickable when unlocked
-    if (!this.cursorLocked && this.areaW > 0 && e.x > this.areaW - 260 && e.y < 52) {
+    // Keep top-right HUD / Pad / Gyro pill buttons clickable when unlocked
+    if (!this.cursorLocked && this.areaW > 0 && e.x > this.areaW - 350 && e.y < 52) {
       this.setSystemPointerVisible(true);
       if (act === 1) {
         return;
@@ -765,6 +957,49 @@ struct Index {
               })
           }
 
+          Row({ space: 6 }) {
+            Text('Gyro:').fontSize(11).fontColor('#E6EDF3')
+            Button('OFF').height(24).fontSize(10)
+              .backgroundColor(this.gyroMode === 0 ? '#B83227' : '#2B3340').fontColor('#FFFFFF')
+              .onClick(() => {
+                this.gyroMode = 0;
+                this.saveGyroConfig();
+                this.syncGyroRegistration(true);
+              })
+            Button('ON').height(24).fontSize(10)
+              .backgroundColor(this.gyroMode === 1 ? '#B83227' : '#2B3340').fontColor('#FFFFFF')
+              .onClick(() => {
+                this.gyroMode = 1;
+                this.saveGyroConfig();
+                this.syncGyroRegistration(true);
+              })
+            Button('ADS/Fire').height(24).fontSize(10)
+              .backgroundColor(this.gyroMode === 2 ? '#B83227' : '#2B3340').fontColor('#FFFFFF')
+              .onClick(() => {
+                this.gyroMode = 2;
+                this.saveGyroConfig();
+                this.syncGyroRegistration(true);
+              })
+            Text('Sens:').fontSize(11).fontColor('#E6EDF3').margin({ left: 6 })
+            Button('-').width(28).height(24).padding(0).fontSize(12).backgroundColor('#2B3340').fontColor('#FFFFFF')
+              .onClick(() => {
+                this.gyroSens = Math.max(0.2, Math.round((this.gyroSens - 0.2) * 10) / 10);
+                this.saveGyroConfig();
+              })
+            Text(`${this.gyroSens.toFixed(1)}x`).fontSize(11).fontColor('#FFB86C')
+            Button('+').width(28).height(24).padding(0).fontSize(12).backgroundColor('#2B3340').fontColor('#FFFFFF')
+              .onClick(() => {
+                this.gyroSens = Math.min(4.0, Math.round((this.gyroSens + 0.2) * 10) / 10);
+                this.saveGyroConfig();
+              })
+            Button('Inv Y').height(24).fontSize(10)
+              .backgroundColor(this.gyroInvertY ? '#B83227' : '#2B3340').fontColor('#FFFFFF')
+              .onClick(() => {
+                this.gyroInvertY = !this.gyroInvertY;
+                this.saveGyroConfig();
+              })
+          }
+
           if (this.resNotice.length > 0) {
             Text(this.resNotice)
               .fontSize(10)
@@ -860,6 +1095,16 @@ struct Index {
         .borderRadius(10)
       } else if (this.started) {
         Row({ space: 8 }) {
+          Button(this.gyroMode === 1 ? 'Gyro: ON' : (this.gyroMode === 2 ? 'Gyro: ADS' : 'Gyro: OFF'))
+            .height(28).fontSize(11)
+            .backgroundColor(this.gyroMode !== 0 ? '#A8B83227' : '#8010141C')
+            .fontColor('#E6EDF3')
+            .onClick(() => {
+              this.gyroMode = (this.gyroMode + 1) % 3;
+              this.saveGyroConfig();
+              this.syncGyroRegistration(true);
+            })
+
           Button(this.showGamepad ? 'Pad: ON' : 'Pad')
             .height(28).fontSize(11)
             .backgroundColor(this.showGamepad ? '#A8B83227' : '#8010141C')

@@ -12,7 +12,7 @@ No x86 emulator, no JIT, and no translation layers are used at runtime — `tool
 - **Zero-emulator Pure Native ARM64 AOT:** Statically recompiles ~9,300+ functions from `RF.exe` v1.20 into native ARM64 C++20 (100% W^X-safe, high FPS up to 120+ FPS).
 - **Native OpenGL ES 3.0 Renderer:** Replaces Red Faction's `gr_d3d_*` layer with native GLES3 rendering — Geo-Mod destructible `GSolid` geometry, lightmaps, dynamic lighting/decals, skinned `VifMesh` characters & weapons, skybox, water surfaces, particles, fog, thermal/railgun scanner, and Hor+ widescreen scaling.
 - **Native Audio:** Full PCM/ADPCM/WAV sound effects, 3D positional audio, dialogs, and ambient/music streams via **AAudio** (Android) and **OHAudio** (HarmonyOS).
-- **Controls:** On-screen virtual twin-stick + touch buttons, physical Bluetooth/USB gamepads, and full Keyboard & Mouse support (pointer capture / raw deltas + scroll wheel).
+- **Controls:** On-screen virtual twin-stick + touch buttons, Player-Space gyroscope aiming (`OFF` / `ON` / `ADS/Fire`, sensitivity & Invert Y), physical Bluetooth/USB gamepads, and full Keyboard & Mouse/trackpad support (pointer capture / raw deltas + scroll wheel).
 - **Resolutions:** Selectable `800x600`, `1280x960`, `1600x1200`, `Native/2` (default), and `Native` display resolutions.
 - **Mods, Custom Levels & LAN Multiplayer:** Supports `-mod` folders (`mods/`), custom `.rfl` maps (`user_maps/single` & `user_maps/multi`), and direct-IP / LAN multiplayer over POSIX sockets.
 

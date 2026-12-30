@@ -1072,6 +1072,23 @@ napi_value js_mouse_delta(napi_env env, napi_callback_info info) {
     return nullptr;
 }
 
+napi_value js_gyro_delta(napi_env env, napi_callback_info info) {
+    size_t argc = 3;
+    napi_value args[3] = {};
+    napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+    if (argc >= 2) {
+        double dx = 0.0, dy = 0.0;
+        bool ads_only = false;
+        napi_get_value_double(env, args[0], &dx);
+        napi_get_value_double(env, args[1], &dy);
+        if (argc >= 3) {
+            napi_get_value_bool(env, args[2], &ads_only);
+        }
+        g_input.on_gyro_delta(static_cast<float>(dx), static_cast<float>(dy), ads_only);
+    }
+    return nullptr;
+}
+
 napi_value js_pad_state(napi_env env, napi_callback_info info) {
     size_t argc = 5;
     napi_value args[5] = {};
@@ -1199,6 +1216,7 @@ napi_value Init(napi_env env, napi_value exports) {
         { "gamepadState", nullptr, js_gamepad_state, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "setSens", nullptr, js_set_sens, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "mouseDelta", nullptr, js_mouse_delta, nullptr, nullptr, nullptr, napi_default, nullptr },
+        { "gyroDelta", nullptr, js_gyro_delta, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "padState", nullptr, js_pad_state, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "listMods", nullptr, js_list_mods, nullptr, nullptr, nullptr, napi_default, nullptr },
         { "getMod", nullptr, js_get_mod, nullptr, nullptr, nullptr, napi_default, nullptr },

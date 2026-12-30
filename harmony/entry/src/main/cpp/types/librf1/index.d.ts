@@ -29,6 +29,7 @@ export const exitMouseMode: () => void;
 export const gamepadState: () => number;
 export const setSens: (mouseSens: number, lookSens: number) => void;
 export const mouseDelta: (dx: number, dy: number, buttons: number) => void;
+export const gyroDelta: (dx: number, dy: number, adsOnly?: boolean) => void;
 export const padState: (buttons: number, lx: number, ly: number, rx: number, ry: number) => void;
 export const listMods: () => string;
 export const getMod: () => string;
