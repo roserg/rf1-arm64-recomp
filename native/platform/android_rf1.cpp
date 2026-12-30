@@ -648,6 +648,11 @@ JNIEXPORT void JNICALL Java_com_rf1_mobile_RfNative_mouseDelta(
     g_input.on_mouse_delta(dx, dy, static_cast<uint32_t>(buttonsMask));
 }
 
+JNIEXPORT void JNICALL Java_com_rf1_mobile_RfNative_gyroDelta(
+    JNIEnv*, jclass, jfloat dx, jfloat dy) {
+    g_input.on_gyro_delta(dx, dy);
+}
+
 JNIEXPORT void JNICALL Java_com_rf1_mobile_RfNative_virtualPadState(
     JNIEnv*, jclass, jint buttons, jfloat lx, jfloat ly, jfloat rx, jfloat ry) {
     g_input.set_virtual_pad(static_cast<uint32_t>(buttons), lx, ly, rx, ry);

@@ -2,12 +2,17 @@ package com.rf1.mobile
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -38,13 +43,18 @@ import android.widget.TextView
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.round
+import kotlin.math.sqrt
 
-class MainActivity : Activity(), SurfaceHolder.Callback {
+class MainActivity : Activity(), SurfaceHolder.Callback, SensorEventListener {
 
     companion object {
         private const val REQ_PICK_FOLDER = 1001
         private const val REQ_STORAGE_PERM = 1002
         private const val REQ_ALL_FILES = 1003
+
+        private const val GYRO_OFF = 0
+        private const val GYRO_ON = 1
+        private const val GYRO_ADS = 2
     }
 
     private lateinit var rootLayout: FrameLayout
@@ -52,6 +62,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var setupOverlay: LinearLayout
     private lateinit var setupErrorText: TextView
     private lateinit var topPillsRow: LinearLayout
+    private lateinit var gyroPillBtn: Button
     private lateinit var padToggleBtn: Button
     private lateinit var hudPillBtn: Button
     private lateinit var hudDrawerScroll: ScrollView
@@ -65,6 +76,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var hudPadText: TextView
     private lateinit var hudMouseSensText: TextView
     private lateinit var hudLookSensText: TextView
+    private lateinit var hudGyroSensText: TextView
+    private lateinit var gyroOffBtn: Button
+    private lateinit var gyroOnBtn: Button
+    private lateinit var gyroAdsBtn: Button
+    private lateinit var gyroInvYBtn: Button
     private lateinit var hudNoticeText: TextView
     private lateinit var hudDirLanText: TextView
     private lateinit var resRow: LinearLayout
@@ -84,6 +100,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var mouseActive = false
     private var mouseSens = 1.0f
     private var lookSens = 1.0f
+    private var gyroMode = GYRO_OFF
+    private var gyroSens = 1.0f
+    private var gyroInvertY = false
+    private var sensorManager: SensorManager? = null
+    private var gyroSensor: Sensor? = null
+    private var gravSensor: Sensor? = null
+    private var gyroRegistered = false
+    private var gyroLastTsNs = 0L
+    private var gravX = 0f
+    private var gravY = 9.81f
+    private var gravZ = 0f
+    private var hasGravity = false
     private var touchMouseMask = 0
     private var lastMouseButtons = 0
     // Captured touchpad (SOURCE_TOUCHPAD) per-pointer absolute -> relative delta tracking
@@ -119,8 +147,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        initGyroSensors()
+        loadGyroConfig()
         updateDeviceMetrics()
         buildUi()
+        updateGyroUi()
         applyImmersiveMode()
         tryAutoBootOrShowSetup()
     }
@@ -157,6 +188,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         super.onResume()
         applyImmersiveMode()
         RfNative.setFocus(true)
+        syncGyroRegistration(resumed = true)
         if (!started) {
             tryAutoBootOrShowSetup()
         }
@@ -164,12 +196,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onPause() {
         super.onPause()
+        syncGyroRegistration(resumed = false)
         releasePointerCaptureSafe()
         RfNative.setFocus(false)
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        syncGyroRegistration(resumed = false)
         hudRunnable?.let { handler.removeCallbacks(it) }
         hudRunnable = null
         releasePointerCaptureSafe()
@@ -326,6 +360,16 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             visibility = View.GONE
         }
 
+        gyroPillBtn = makePillButton("Gyro") {
+            if (gyroSensor == null) {
+                showNotice("No gyroscope sensor available on this device")
+                return@makePillButton
+            }
+            gyroMode = (gyroMode + 1) % 3
+            saveGyroConfig()
+            updateGyroUi()
+            syncGyroRegistration(resumed = true)
+        }
         padToggleBtn = makePillButton("Pad") {
             padUserOverride = true
             setGamepadVisible(!showGamepad)
@@ -336,6 +380,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             setHudVisible(true)
         }
 
+        if (gyroSensor != null) {
+            topPillsRow.addView(gyroPillBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)
+            ).apply { rightMargin = dp(8) })
+        }
         topPillsRow.addView(padToggleBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)
         ).apply { rightMargin = dp(8) })
@@ -443,6 +492,67 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             updateSensLabels()
         })
         hudDrawer.addView(sensRow, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(4) })
+
+        // Gyro aim row (Player-Space world yaw + pitch, works with touch & gamepad)
+        val gyroRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        gyroRow.addView(makeSmallLabel("Gyro: "))
+        gyroOffBtn = makeSmallBtn("OFF") {
+            gyroMode = GYRO_OFF
+            saveGyroConfig()
+            updateGyroUi()
+            syncGyroRegistration(resumed = true)
+        }
+        gyroOnBtn = makeSmallBtn("ON") {
+            if (gyroSensor == null) {
+                showNotice("No gyroscope sensor available on this device")
+                return@makeSmallBtn
+            }
+            gyroMode = GYRO_ON
+            saveGyroConfig()
+            updateGyroUi()
+            syncGyroRegistration(resumed = true)
+        }
+        gyroAdsBtn = makeSmallBtn("ADS/Fire") {
+            if (gyroSensor == null) {
+                showNotice("No gyroscope sensor available on this device")
+                return@makeSmallBtn
+            }
+            gyroMode = GYRO_ADS
+            saveGyroConfig()
+            updateGyroUi()
+            syncGyroRegistration(resumed = true)
+        }
+        gyroRow.addView(gyroOffBtn)
+        gyroRow.addView(gyroOnBtn)
+        gyroRow.addView(gyroAdsBtn)
+        gyroRow.addView(makeSmallLabel("  Sens: "))
+        gyroRow.addView(makeSmallBtn("-") {
+            gyroSens = (round((gyroSens - 0.2f) * 10f) / 10f).coerceAtLeast(0.2f)
+            saveGyroConfig()
+            updateGyroUi()
+        })
+        hudGyroSensText = makeSmallLabel(" 1.0x ", Color.parseColor("#FFB86C"))
+        gyroRow.addView(hudGyroSensText)
+        gyroRow.addView(makeSmallBtn("+") {
+            gyroSens = (round((gyroSens + 0.2f) * 10f) / 10f).coerceAtMost(4.0f)
+            saveGyroConfig()
+            updateGyroUi()
+        })
+        gyroInvYBtn = makeSmallBtn("Inv Y") {
+            gyroInvertY = !gyroInvertY
+            saveGyroConfig()
+            updateGyroUi()
+        }
+        gyroRow.addView(gyroInvYBtn)
+        hudDrawer.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(gyroRow)
+        }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(4) })
 
@@ -767,6 +877,203 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun updateSensLabels() {
         hudMouseSensText.text = " %.1fx ".format(mouseSens)
         hudLookSensText.text = " %.1fx ".format(lookSens)
+    }
+
+    // ---- Player-Space Gyroscope Aiming ----
+
+    private fun initGyroSensors() {
+        val sm = getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        sensorManager = sm
+        gyroSensor = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+            ?: sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+        gravSensor = sm.getDefaultSensor(Sensor.TYPE_GRAVITY)
+            ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+    }
+
+    private fun gyroConfigFile(): File = File(filesDir, "rf_gyro.txt")
+
+    private fun loadGyroConfig() {
+        val f = gyroConfigFile()
+        if (!f.isFile) return
+        try {
+            val parts = f.readText().trim().split(Regex("\\s+"))
+            if (parts.isNotEmpty()) {
+                gyroMode = parts[0].toIntOrNull()?.coerceIn(GYRO_OFF, GYRO_ADS) ?: GYRO_OFF
+            }
+            if (parts.size >= 2) {
+                gyroSens = parts[1].toFloatOrNull()?.coerceIn(0.2f, 4.0f) ?: 1.0f
+            }
+            if (parts.size >= 3) {
+                gyroInvertY = parts[2] == "1"
+            }
+            if (gyroSensor == null) gyroMode = GYRO_OFF
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun saveGyroConfig() {
+        try {
+            gyroConfigFile().writeText("$gyroMode ${"%.1f".format(java.util.Locale.US, gyroSens)} ${if (gyroInvertY) 1 else 0}\n")
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun updateGyroUi() {
+        if (::gyroPillBtn.isInitialized) {
+            gyroPillBtn.text = when (gyroMode) {
+                GYRO_ON -> "Gyro: ON"
+                GYRO_ADS -> "Gyro: ADS"
+                else -> "Gyro: OFF"
+            }
+            gyroPillBtn.background = roundedBg(
+                if (gyroMode != GYRO_OFF) Color.argb(180, 184, 50, 39) else Color.argb(140, 16, 20, 28), 6
+            )
+        }
+        val activeCol = Color.parseColor("#B83227")
+        val idleCol = Color.parseColor("#2B3340")
+        if (::gyroOffBtn.isInitialized) {
+            gyroOffBtn.background = roundedBg(if (gyroMode == GYRO_OFF) activeCol else idleCol, 5)
+            gyroOnBtn.background = roundedBg(if (gyroMode == GYRO_ON) activeCol else idleCol, 5)
+            gyroAdsBtn.background = roundedBg(if (gyroMode == GYRO_ADS) activeCol else idleCol, 5)
+            hudGyroSensText.text = " %.1fx ".format(gyroSens)
+            gyroInvYBtn.background = roundedBg(if (gyroInvertY) activeCol else idleCol, 5)
+        }
+    }
+
+    private fun syncGyroRegistration(resumed: Boolean) {
+        val sm = sensorManager ?: return
+        val want = resumed && gyroMode != GYRO_OFF && gyroSensor != null
+        if (want && !gyroRegistered) {
+            gyroLastTsNs = 0L
+            hasGravity = false
+            val rateUs = SensorManager.SENSOR_DELAY_GAME
+            sm.registerListener(this, gyroSensor, rateUs)
+            gravSensor?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            gyroRegistered = true
+        } else if (!want && gyroRegistered) {
+            sm.unregisterListener(this)
+            gyroRegistered = false
+            gyroLastTsNs = 0L
+        }
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+
+    override fun onSensorChanged(event: SensorEvent) {
+        val stype = event.sensor.type
+        if (stype == Sensor.TYPE_GRAVITY || stype == Sensor.TYPE_ACCELEROMETER) {
+            if (stype == Sensor.TYPE_GRAVITY) {
+                gravX = event.values[0]
+                gravY = event.values[1]
+                gravZ = event.values[2]
+            } else {
+                // Simple low-pass filter when falling back to raw accelerometer
+                val alpha = 0.85f
+                if (!hasGravity) {
+                    gravX = event.values[0]
+                    gravY = event.values[1]
+                    gravZ = event.values[2]
+                } else {
+                    gravX = alpha * gravX + (1f - alpha) * event.values[0]
+                    gravY = alpha * gravY + (1f - alpha) * event.values[1]
+                    gravZ = alpha * gravZ + (1f - alpha) * event.values[2]
+                }
+            }
+            hasGravity = true
+            return
+        }
+
+        if (stype != Sensor.TYPE_GYROSCOPE && stype != Sensor.TYPE_GYROSCOPE_UNCALIBRATED) return
+
+        val ts = event.timestamp
+        if (gyroLastTsNs == 0L) {
+            gyroLastTsNs = ts
+            return
+        }
+        val dt = ((ts - gyroLastTsNs) * 1e-9f).coerceIn(0.001f, 0.05f)
+        gyroLastTsNs = ts
+
+        if (!started || showControls || !inGameplay || gyroMode == GYRO_OFF) return
+
+        if (gyroMode == GYRO_ADS) {
+            val adsOrFireHeld =
+                (touchMouseMask and 3) != 0 ||
+                (lastMouseButtons and (MotionEvent.BUTTON_PRIMARY or MotionEvent.BUTTON_SECONDARY)) != 0 ||
+                (physPadButtons and (RfNative.PAD_L or RfNative.PAD_ZL or RfNative.PAD_ZR)) != 0
+            if (!adsOrFireHeld) return
+        }
+
+        val rx = event.values[0]
+        val ry = event.values[1]
+        val rz = event.values[2]
+
+        // Rotate raw sensor axes into screen-aligned right-handed frame:
+        // +sx = screen right, +sy = screen up, +sz = out of screen toward user
+        val rot = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
+        val sx: Float
+        val sy: Float
+        val sz: Float
+        val gsx: Float
+        val gsy: Float
+        val gsz: Float
+        when (rot) {
+            Surface.ROTATION_90 -> {
+                sx = -ry; sy = rx; sz = rz
+                gsx = -gravY; gsy = gravX; gsz = gravZ
+            }
+            Surface.ROTATION_180 -> {
+                sx = -rx; sy = -ry; sz = rz
+                gsx = -gravX; gsy = -gravY; gsz = gravZ
+            }
+            Surface.ROTATION_270 -> {
+                sx = ry; sy = -rx; sz = rz
+                gsx = gravY; gsy = -gravX; gsz = gravZ
+            }
+            else -> {
+                sx = rx; sy = ry; sz = rz
+                gsx = gravX; gsy = gravY; gsz = gravZ
+            }
+        }
+
+        // Player-Space world-vertical yaw (projects gyro onto world UP from gravity so
+        // turning left/right works naturally at any holding angle, upright or flat!)
+        var ux = 0f
+        var uy = 1f
+        var uz = 0f
+        if (hasGravity) {
+            val gLen = sqrt(gsx * gsx + gsy * gsy + gsz * gsz)
+            if (gLen > 1.0f) {
+                ux = gsx / gLen
+                uy = gsy / gLen
+                uz = gsz / gLen
+            }
+        }
+        val worldYaw = sx * ux + sy * uy + sz * uz
+        val pitchRate = sx
+
+        // Soft tremor deadzone (0.015 rad/s) so crosshair stays rock-steady when held still
+        val dz = 0.015f
+        val yawClean = when {
+            worldYaw > dz -> worldYaw - dz
+            worldYaw < -dz -> worldYaw + dz
+            else -> 0f
+        }
+        val pitchClean = when {
+            pitchRate > dz -> pitchRate - dz
+            pitchRate < -dz -> pitchRate + dz
+            else -> 0f
+        }
+
+        val dx = -yawClean * dt * 650f * gyroSens
+        val dy = -pitchClean * dt * 550f * gyroSens * (if (gyroInvertY) -1f else 1f)
+        if (dx != 0f || dy != 0f) {
+            RfNative.gyroDelta(dx, dy)
+        }
     }
 
     private fun showNotice(msg: String) {

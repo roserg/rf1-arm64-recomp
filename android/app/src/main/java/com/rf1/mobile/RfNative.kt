@@ -57,6 +57,7 @@ object RfNative {
     @JvmStatic external fun exitMouseMode()
     @JvmStatic external fun setSens(mouseSens: Float, lookSens: Float)
     @JvmStatic external fun mouseDelta(dx: Int, dy: Int, buttonsMask: Int)
+    @JvmStatic external fun gyroDelta(dx: Float, dy: Float)
     @JvmStatic external fun virtualPadState(buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float)
     @JvmStatic external fun physicalPadState(buttons: Int, lx: Float, ly: Float, rx: Float, ry: Float)
 

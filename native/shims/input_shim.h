@@ -410,6 +410,17 @@ public:
         }
     }
 
+    // Gyroscope aiming delta (applied only in 3D gameplay, never interferes with menus or buttons)
+    void on_gyro_delta(float dx, float dy) {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (!in_gameplay_) return;
+        if (dx != 0.0f || dy != 0.0f) {
+            dx_rem_ += std::clamp(dx, -250.0f, 250.0f);
+            dy_rem_ += std::clamp(dy, -250.0f, 250.0f);
+            flush_rem_locked();
+        }
+    }
+
     // Physical Bluetooth/USB Gamepad state (GameControllerKit)
     void set_physical_pad(uint32_t buttons, float lx, float ly, float rx, float ry) {
         std::lock_guard<std::mutex> lk(mu_);
